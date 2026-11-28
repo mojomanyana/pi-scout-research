@@ -288,12 +288,16 @@ export default function scoutWorker(pi: ExtensionAPI) {
         }
         const brief = completed.result.brief;
         const short = (value: string) => value.length > 300 ? `${value.slice(0, 299)}…` : value;
+        const citedFindings = brief.findings.filter((finding: any) =>
+          (finding.status === 'supported' || finding.status === 'conflicting') && finding.citations.length > 0);
         const partialAnswer = incomplete ? [
-          'Scout research is incomplete. A research record was saved; this is not task completion.',
+          citedFindings.length > 0
+            ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
+            : 'Scout research is incomplete. A research record was saved; this is not task completion.',
           ...(completed.result.issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.'] : []),
-          `Evidence-cited findings: ${brief.findings.filter((finding: any) => finding.status !== 'unverified').length}; unverified findings: ${brief.findings.filter((finding: any) => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
+          `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter((finding: any) => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
           ...brief.findings.slice(0, 3).map((finding: any) => `- ${finding.status}: ${short(finding.claim)}`),
-          ...brief.gaps.slice(0, 3).map((gap: string) => `Gap: ${short(gap)}`),
+          ...brief.gaps.map((gap: string) => `Gap: ${short(gap)}`),
           'Next: read the saved brief for the full evidence and gaps. Use only what supports the task; address the missing evidence before claiming research complete. Do not repeat completed retrievals automatically.',
         ].join('\n') : undefined;
         const details = { ...completed, ...(incomplete ? { result: { ...completed.result, answer: partialAnswer }, partialAvailable: true } : {}),
@@ -301,7 +305,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           briefReference: saved.reference,
           semanticApproval: false, protectedOnline: false };
         const modelUsage = usageText(completed.runtime.usage);
-        return { ...(incomplete ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
+        return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
       } catch (error) {
         if (error?.runtime?.cleanup?.confirmed === true && error.runtime.modelCallbackSettled !== false && error.runtime.discoveryCallbackSettled !== false) cleanup = 'settled';
         if (error?.code === 'SETUP_UNSETTLED' || error?.runtime && (error.runtime.cleanup?.confirmed !== true || error.runtime.modelCallbackSettled === false || error.runtime.discoveryCallbackSettled === false)) {

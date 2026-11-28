@@ -165,6 +165,30 @@ test('owner and effective destination changes during optional indexing withhold 
   }
 });
 
+test('a saved citation-checked partial returns normally with all remaining gaps visible', enabled, async t => {
+  for (const status of ['supported', 'conflicting']) {
+    const gaps = ['Keyboard support', 'Mobile support', 'Contrast', 'Screen reader coverage'];
+    const fx = await fixture(t, async ({ request }) => {
+      const partial = partialResult(request);
+      partial.result.brief.findings.unshift({ claim: 'Use a visible label for each input.', status,
+        citations: [{ sourceId: 'forms', start: 1, end: 1, quote: 'Use a visible label for each input.' }] });
+      partial.result.brief.gaps = gaps;
+      return partial;
+    });
+    const ctx = { cwd: fx.root, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }) },
+      sessionManager: { getSessionId: () => 'cited-partial', getBranch: () => fx.entries } };
+    const result = await fx.tool.execute('one', { question: 'Accessible forms', scope: 'Official sources' },
+      new AbortController().signal, undefined, ctx);
+    assert.notEqual(result.isError, true);
+    assert.equal(result.details.researchStatus, 'incomplete');
+    assert.equal(result.details.partialAvailable, true);
+    assert.equal(result.details.semanticApproval, false);
+    assert.match(result.content[0].text, /Evidence-cited findings: 1; unverified findings: 1/);
+    for (const gap of gaps) assert.ok(result.content[0].text.includes(`Gap: ${gap}`));
+    assert.deepEqual(JSON.parse(await readFile(result.details.briefPath, 'utf8')).gaps, gaps);
+  }
+});
+
 test('partial worker output saves evidence, exposes gaps and restores incomplete status without a human attention request', enabled, async t => {
   let calls = 0, request;
   const fx = await fixture(t, async options => { calls++; request = options.request; return partialResult(request); });
