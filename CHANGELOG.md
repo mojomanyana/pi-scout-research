@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 - 2026-11-28
+
+- Validate the research question, scope, and exact cited passages when a worker submits a brief. Supplied pages carry passage IDs so the worker can cite what it read and repair a rejected submission within the existing call budget.
+- Return a saved partial brief with supported or conflicting evidence and identify the remaining gaps.
+- If you set `PI_SCOUT_WORKER_IMAGE`, clear it to use the automatic build, or rebuild the worker from this release and set the new local image ID.
+
 ## 1.1.0 - 2026-11-27
 
 - Choose a research model and thinking level in Settings, or use the active Pi model. An unavailable model opens a replacement picker. Cancelling releases Scout for the next request.
