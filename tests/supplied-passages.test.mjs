@@ -98,3 +98,48 @@ test('abort during fetch stops before the next supplied page or another model re
   await assert.rejects(bridge.request({}, controller.signal));
   assert.equal(calls, 1); assert.deepEqual(research.sources(), []);
 });
+
+test('worker binds the request and saves an exact quote at its unique source lines', async t => {
+  const { research, invoke, finish } = await fixture(t, [good]);
+  const tool = research.tools.find(tool => tool.name === 'research_brief');
+  assert.ok(!Object.hasOwn(tool.parameters.properties, 'scope'));
+  assert.ok(!Object.hasOwn(tool.parameters.properties, 'question'));
+  const source = await invoke('research_supplied', {}, async () => response(good,
+    'Header\nOnly one writer\ncan commit at a time.\nRepeat.\nRepeat.'));
+  const { sourceId } = source.details.pages[0].passages[0];
+  const evidence = quote => ({
+    doneWhen: 'Document the writer rule.', questions: [], gaps: [],
+    findings: [{ claim: 'A single writer can commit.', status: 'supported',
+      reason: 'The retained page states the rule.', citations: [{ sourceId, quote }] }],
+  });
+  await assert.rejects(invoke('research_brief', evidence('invented text')));
+  await assert.rejects(invoke('research_brief', evidence('Repeat.')));
+  await invoke('research_brief', evidence('Only one writer\ncan commit at a time.'));
+  const reply = await finish(false);
+  assert.equal(reply.status, 'complete');
+  assert.equal(reply.brief.scope, 'Supplied sources');
+  assert.equal(reply.brief.question, 'What controls checkpoint retention in v26.7.0?');
+  const cite = reply.brief.findings[0].citations[0];
+  assert.deepEqual([cite.start, cite.end, cite.locator], [2, 3, good]);
+  assert.equal(cite.sha256, research.sources()[0].sha256);
+});
+
+test('excerpt handles expand to original snapshot citations and reject invented or decorated handles', async t => {
+  const { research, invoke, finish } = await fixture(t, [good]);
+  const original = '<p>Read transactions can overlap.\nOnly one writer can commit.</p>';
+  const fetched = await invoke('research_supplied', {}, async () => response(good, original));
+  const visible = JSON.parse(fetched.content[0].text);
+  const ref = visible.pages[0].passages[0].excerpts.find(item => item.quote === 'Only one writer can commit.');
+  assert.ok(ref);
+  const submit = citation => invoke('research_brief', { questions: [], doneWhen: 'Describe concurrency.', gaps: [],
+    findings: [{ claim: 'Only one writer can commit.', status: 'supported', reason: 'The manual states this.', citations: [citation] }] });
+  await assert.rejects(submit({ excerptId: 'invented' }), /excerpt ID/);
+  await assert.rejects(submit({ excerptId: ref.id, quote: 'replacement' }), /excerpt ID/);
+  await submit({ excerptId: ref.id });
+  const { brief, status } = await finish(false);
+  assert.equal(status, 'complete');
+  const cite = brief.findings[0].citations[0];
+  assert.deepEqual([cite.quote, cite.start, cite.end, cite.locator], [ref.quote, 2, 2, good]);
+  assert.equal(cite.sha256, research.sources()[0].sha256);
+  assert.ok(original.split('\n')[cite.start - 1].includes(cite.quote));
+});
