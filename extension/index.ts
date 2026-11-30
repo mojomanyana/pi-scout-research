@@ -2,11 +2,13 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebProfile } from '../lib/web-profile.mjs';
 import { Catalog } from '../lib/catalog.mjs';
 import { BriefStore, validateBrief, briefOutcome } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { placeReferenceNotice } from '../lib/notice-placement.mjs';
+import { activate, branchUsesScout, readsScoutSkill, researchRequested, scoutToolsFor } from '../lib/tool-activation.mjs';
 import { scoutStatus } from './status.ts';
 import { bindTaskHistory } from './task-history.ts';
 import { bindTaskDispatch, finishTaskDispatch, type DispatchReceipt, type CleanupState } from './task-dispatch.ts';
@@ -56,26 +58,31 @@ export default function research(pi: ExtensionAPI) {
   const store = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: value });
 
-  // Expose eligible Scout tools from Turn 1 in both Standard and Ambitious modes.
-  // Workspace trust, provider setup, and approvals remain enforced at execution time.
-  const SCOUT_TOOL_NAMES = ['scout_research', 'scout_brief_read', 'research_sources', 'research_read', 'research_brief'];
-  const activateScoutTools = () => {
+  // Contextual activation (deferred exposure): an ordinary coding turn declares no Scout tool.
+  // A research request, a Scout record on the active branch, or reading one of this package's skills
+  // declares them; they stay callable from other tools (including Daddy's parent-run proxy) either way.
+  // PI_SCOUT_EAGER_TOOLS=1 restores Turn-1 activation; PI_SCOUT_DEFER_TOOLS=1 disables activation.
+  const localSources = Boolean(sourceFile || profileFile);
+  const skillFiles = ['../research/SKILL.md', '../scout-public/SKILL.md'].map(file => fileURLToPath(new URL(file, import.meta.url)));
+  const requestedSessions = new Set<string>();
+  const sessionKey = (ctx: ExtensionContext) => { try { return ctx.sessionManager.getSessionId(); } catch { return ''; } };
+  const activateScoutTools = (event: { prompt?: unknown } | undefined, ctx: ExtensionContext) => {
     if (process.env.PI_SCOUT_DEFER_TOOLS === '1') return;
-    if (typeof (pi as any).getActiveTools !== 'function' || typeof (pi as any).setActiveTools !== 'function') return;
-    try {
-      const active = new Set<string>((pi as any).getActiveTools());
-      const registered = new Set<string>(typeof (pi as any).getAllTools === 'function' ? (pi as any).getAllTools().map((t: any) => t.name) : SCOUT_TOOL_NAMES);
-      let changed = false;
-      for (const name of SCOUT_TOOL_NAMES) {
-        if (registered.has(name) && !active.has(name)) { active.add(name); changed = true; }
-      }
-      if (changed) (pi as any).setActiveTools([...active]);
-    } catch {
-      // Extension runtime actions may not be initialized in loader-only test harnesses; ignore safely.
-    }
+    const key = sessionKey(ctx);
+    let wanted = process.env.PI_SCOUT_EAGER_TOOLS === '1' || requestedSessions.has(key) ||
+      researchRequested(event?.prompt, { localSources });
+    if (!wanted) { try { wanted = branchUsesScout(ctx.sessionManager.getBranch()); } catch { /* no branch yet */ } }
+    if (!wanted) return;
+    requestedSessions.add(key);
+    activate(pi, scoutToolsFor({ localSources }));
   };
-  pi.on('session_start', activateScoutTools);
   pi.on('before_agent_start', activateScoutTools);
+  pi.on('tool_call', async (event, ctx) => {
+    if (event.toolName === 'read' && process.env.PI_SCOUT_DEFER_TOOLS !== '1' && readsScoutSkill(event.input, ctx.cwd, skillFiles)) {
+      requestedSessions.add(sessionKey(ctx));
+      activate(pi, scoutToolsFor({ localSources })); // declared from the next model request of this run
+    }
+  });
 
   pi.registerTool({
     name: 'research_sources', label: 'Research sources',
