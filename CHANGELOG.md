@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 - 2026-11-30
+
+- Scout tools are declared only when a turn needs research: when the message asks for research or runs a Scout skill, when the model reads a Scout skill file (from its next request), or when the branch already holds a Scout record. `research_sources` and `research_read` are declared only with a configured catalog or web profile. The tools stay callable from other tools, including Daddy's parent-run proxy for a governed `scout-public` child. Set `PI_SCOUT_EAGER_TOOLS=1` to restore first-turn activation; `PI_SCOUT_DEFER_TOOLS=1` still disables automatic activation.
+- The `research_brief` declaration carries only the brief's shape and names its main limits; brief validation still enforces every length, count and range limit and now refuses unknown brief, finding and citation fields with a `FIELD_UNKNOWN` correction that names the field.
+
 ## 1.2.1 - 2026-11-28
 
 - Validate the research question, scope, and exact cited passages when a worker submits a brief. Supplied pages carry passage IDs so the worker can cite what it read and repair a rejected submission within the existing call budget.

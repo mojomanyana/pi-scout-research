@@ -2,7 +2,7 @@
 
 Scout provides a portable Pi research skill, source snapshots and private briefs. Its optional Docker worker lets an agent delegate a public research question through one tool, `scout_research`. Released under MIT.
 
-The skill does not depend on Principal, pi-daddy or skill-harness. Those packages can use Scout through normal Pi tool discovery and governance. Scout uses **contextual deferred tool activation** (0 extra tools on Turn 1 unless research is requested), deterministic parallel URL fetching (`concurrency=4`), research using the active Pi model by default (choose another in Dashboard Settings or set `scout.model` in `ecosystem.json`), and optional Docker isolation (pinned `node:24.19.0-bookworm-slim` with automatic stale-image pruning).
+The skill does not depend on Principal, pi-daddy or skill-harness. Those packages can use Scout through normal Pi tool discovery and governance. Scout uses **contextual deferred tool activation** (no Scout tool is declared to the model on an ordinary coding turn; see [Tool activation](#tool-activation)), deterministic parallel URL fetching (`concurrency=4`), research using the active Pi model by default (choose another in Dashboard Settings or set `scout.model` in `ecosystem.json`), and optional Docker isolation (pinned `node:24.19.0-bookworm-slim` with automatic stale-image pruning).
 
 For the complete ecosystem, follow the [Pi ecosystem quickstart](https://github.com/mojomanyana/pi-daddy#start-here).
 
@@ -47,6 +47,16 @@ export PI_SCOUT_DOCKER_HOST='npipe:////./pipe/dockerDesktopLinuxEngine'
 Scout's `scout_research` implementation runs in the Pi session where Scout is loaded; no Docker command or image parameter is supplied by the model, and that session owns its worker lifecycle. A governed child can call it only when Daddy explicitly offers a parent-run tool for that delegation. Daddy's parent-tool proxy runs the real tool in the root session; it does not install Scout in the child. The proxy requires a callable parent tool and a supported host connection, and currently supports a direct child using the root's provider and model. It cannot be passed through another child. Permission alone does not supply a missing tool or proxy.
 
 The package provides the `/skill:research` command for guided research. When a governed child needs `scout_research`, use Daddy's reported parent-run tool availability for that child. If the tool is unavailable there, call Scout in the parent and pass the findings and any saved brief reference to the role continuing the work. The child needs the findings themselves when it cannot call `scout_brief_read`.
+
+### Tool activation
+
+Scout's tools use Pi's `deferred` exposure. They are always callable from other tools (Pi's `ctx.executeTool`, codemode, `tool_search` and Daddy's parent-run proxy for a governed `scout-public` child), but they are declared to the model only when a turn needs them:
+
+- the user's message asks for research (for example names Scout or `scout-public`, asks to research, fact-check or cite sources) or runs `/skill:research`;
+- the model reads Scout's `research` or `scout-public` skill file; the tools are declared from its next request in the same run;
+- the active branch already holds a Scout record, or research was requested earlier in the session.
+
+Then `scout_research`, `scout_brief_read` and `research_brief` are declared. `research_sources` and `research_read` are added only when `PI_SCOUT_CATALOG` or `PI_SCOUT_WEB_PROFILE` is configured, since without one they have nothing to list or read; with one, asking about the catalog also counts as a research request. `PI_SCOUT_EAGER_TOOLS=1` declares them from Turn 1; `PI_SCOUT_DEFER_TOOLS=1` never declares them automatically.
 
 ## Use with the rest of the ecosystem
 

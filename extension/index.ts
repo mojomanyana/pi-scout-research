@@ -2,11 +2,13 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebProfile } from '../lib/web-profile.mjs';
 import { Catalog } from '../lib/catalog.mjs';
 import { BriefStore, validateBrief, briefOutcome } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { placeReferenceNotice } from '../lib/notice-placement.mjs';
+import { activate, branchUsesScout, readsScoutSkill, researchRequested, scoutToolsFor } from '../lib/tool-activation.mjs';
 import { scoutStatus } from './status.ts';
 import { bindTaskHistory } from './task-history.ts';
 import { bindTaskDispatch, finishTaskDispatch, type DispatchReceipt, type CleanupState } from './task-dispatch.ts';
@@ -14,8 +16,11 @@ import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 
 const text = (maxLength = 4000) => Type.String({ minLength: 1, maxLength });
-const citation = Type.Object({ sourceId: text(64), start: Type.Integer({ minimum: 1 }),
-  end: Type.Integer({ minimum: 1 }), quote: text(1000) }, { additionalProperties: false });
+// research_brief declares shape only. validateBrief (exactFields) enforces every length, count, line
+// range, quote and unknown-field rule and names the field to correct, so limits are not repeated here.
+const plain = () => Type.String();
+const citation = Type.Object({ sourceId: plain(), start: Type.Integer(), end: Type.Integer(), quote: plain() });
+const findingStatus = Type.Unsafe<'supported' | 'conflicting' | 'unverified'>({ type: 'string', enum: ['supported', 'conflicting', 'unverified'] });
 
 function waitForSource<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -56,26 +61,31 @@ export default function research(pi: ExtensionAPI) {
   const store = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: value });
 
-  // Expose eligible Scout tools from Turn 1 in both Standard and Ambitious modes.
-  // Workspace trust, provider setup, and approvals remain enforced at execution time.
-  const SCOUT_TOOL_NAMES = ['scout_research', 'scout_brief_read', 'research_sources', 'research_read', 'research_brief'];
-  const activateScoutTools = () => {
+  // Contextual activation (deferred exposure): an ordinary coding turn declares no Scout tool.
+  // A research request, a Scout record on the active branch, or reading one of this package's skills
+  // declares them; they stay callable from other tools (including Daddy's parent-run proxy) either way.
+  // PI_SCOUT_EAGER_TOOLS=1 restores Turn-1 activation; PI_SCOUT_DEFER_TOOLS=1 disables activation.
+  const localSources = Boolean(sourceFile || profileFile);
+  const skillFiles = ['../research/SKILL.md', '../scout-public/SKILL.md'].map(file => fileURLToPath(new URL(file, import.meta.url)));
+  const requestedSessions = new Set<string>();
+  const sessionKey = (ctx: ExtensionContext) => { try { return ctx.sessionManager.getSessionId(); } catch { return ''; } };
+  const activateScoutTools = (event: { prompt?: unknown } | undefined, ctx: ExtensionContext) => {
     if (process.env.PI_SCOUT_DEFER_TOOLS === '1') return;
-    if (typeof (pi as any).getActiveTools !== 'function' || typeof (pi as any).setActiveTools !== 'function') return;
-    try {
-      const active = new Set<string>((pi as any).getActiveTools());
-      const registered = new Set<string>(typeof (pi as any).getAllTools === 'function' ? (pi as any).getAllTools().map((t: any) => t.name) : SCOUT_TOOL_NAMES);
-      let changed = false;
-      for (const name of SCOUT_TOOL_NAMES) {
-        if (registered.has(name) && !active.has(name)) { active.add(name); changed = true; }
-      }
-      if (changed) (pi as any).setActiveTools([...active]);
-    } catch {
-      // Extension runtime actions may not be initialized in loader-only test harnesses; ignore safely.
-    }
+    const key = sessionKey(ctx);
+    let wanted = process.env.PI_SCOUT_EAGER_TOOLS === '1' || requestedSessions.has(key) ||
+      researchRequested(event?.prompt, { localSources });
+    if (!wanted) { try { wanted = branchUsesScout(ctx.sessionManager.getBranch()); } catch { /* no branch yet */ } }
+    if (!wanted) return;
+    requestedSessions.add(key);
+    activate(pi, scoutToolsFor({ localSources }));
   };
-  pi.on('session_start', activateScoutTools);
   pi.on('before_agent_start', activateScoutTools);
+  pi.on('tool_call', async (event, ctx) => {
+    if (event.toolName === 'read' && process.env.PI_SCOUT_DEFER_TOOLS !== '1' && readsScoutSkill(event.input, ctx.cwd, skillFiles)) {
+      requestedSessions.add(sessionKey(ctx));
+      activate(pi, scoutToolsFor({ localSources })); // declared from the next model request of this run
+    }
+  });
 
   pi.registerTool({
     name: 'research_sources', label: 'Research sources',
@@ -171,19 +181,18 @@ export default function research(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'research_brief', label: 'Save research brief',
     exposure: 'deferred' as const,
-    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets.',
+    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets. Up to 20 findings with 4 citations each; quotes at most 25 words from at most 80 lines. Errors name the field to fix.',
     parameters: Type.Object({
-      question: text(), scope: text(), questions: Type.Array(text(1200), { maxItems: 12 }), doneWhen: text(),
-      findings: Type.Array(Type.Object({ claim: text(1600), status: Type.Union([Type.Literal('supported'), Type.Literal('conflicting'), Type.Literal('unverified')]),
-        reason: text(1200), citations: Type.Array(citation, { maxItems: 4 }) }, { additionalProperties: false }), { maxItems: 20 }),
-      gaps: Type.Array(text(1200), { maxItems: 12 }),
+      question: plain(), scope: plain(), questions: Type.Array(plain()), doneWhen: plain(),
+      findings: Type.Array(Type.Object({ claim: plain(), status: findingStatus, reason: plain(), citations: Type.Array(citation) })),
+      gaps: Type.Array(plain()),
     }, { additionalProperties: false }),
     async execute(_id, args, _signal, _update, ctx) {
       const owner = captureOwner(ctx);
       const record = bindTaskHistory(pi.events, 'scout', ctx);
       const workspace = await workspaceIdentity(ctx.cwd).catch(() => undefined);
       const destination = await destinationIdentity(ctx);
-      const brief = validateBrief(args, await catalog(ctx));
+      const brief = validateBrief(args, await catalog(ctx), { exactFields: true });
       await record(_id, 'local-brief', 'observed', 'Research brief save requested.');
       let saved: Awaited<ReturnType<typeof store.save>>;
       try {

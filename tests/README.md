@@ -62,3 +62,9 @@ natively loaded context handlers. They check that the notice keeps one position
 while later requests grow, stays after all tool results of the turn that saved the
 brief, and otherwise leads the context after summaries. They send no provider
 request and do not measure prompt-cache reads or cost.
+
+The tool-activation and brief-schema controls start a real Pi session from the selected SDK with
+Scout's three extensions and a scripted local provider. They check that an ordinary coding turn
+declares no Scout tool while the tools stay callable from other tools, that research requests and
+skill reads declare them, and that every limit left out of the compact `research_brief` schema is
+still refused at save time with the field to correct. No model, network or Docker is used.
