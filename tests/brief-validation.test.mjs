@@ -100,3 +100,22 @@ test('saved coverage remains incomplete for empty, unverified or explicitly gapp
   const unresolved = valid(); unresolved.findings[0].status = 'unverified'; unresolved.findings[0].citations = [];
   assert.equal(validateBrief(unresolved, catalog).findings[0].status, 'unverified');
 });
+
+test('exact-field validation refuses unknown brief, finding and citation fields without echoing them', () => {
+  const secret = 'token=private-field';
+  const cases = [
+    [brief => { brief[secret] = 1; }, 'brief'],
+    [brief => { brief.findings[0][secret] = 1; }, 'findings[0]'],
+    [brief => { brief.findings[0].citations[0][secret] = 1; }, 'findings[0].citations[0]'],
+  ];
+  for (const [change, field] of cases) {
+    const brief = valid(); change(brief);
+    assert.equal(validateBrief(brief, catalog).findings.length, 1, 'default validation keeps its existing behavior');
+    try { validateBrief(brief, catalog, { exactFields: true }); assert.fail('Unknown field was accepted'); }
+    catch (error) {
+      assert.deepEqual({ ...briefCorrection(error) }, { code: 'FIELD_UNKNOWN', field, message: 'Remove fields that are not part of the research brief schema.' });
+      assert.equal(error.message.includes(secret), false);
+    }
+  }
+  assert.equal(validateBrief(valid(), catalog, { exactFields: true }).findings[0].citations[0].sha256, source.sha256);
+});
