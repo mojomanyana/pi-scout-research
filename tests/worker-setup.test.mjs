@@ -12,7 +12,22 @@ import { createWorkerSetup } from '../lib/worker-setup.mjs';
 
 const moduleUrl = new URL('../lib/worker-setup.mjs', import.meta.url);
 const product = fileURLToPath(new URL('../', import.meta.url));
-const posix = { skip: process.platform === 'win32' && 'Fake Docker executables use POSIX shebangs; run in WSL/Linux.' };
+// Windows cannot execute a shebang. Start the same disposable CLI with Node
+// there. Keep the production spawn path and process-group checks on Linux.
+// Neither path calls a system Docker client.
+function fixtureSpawn(executable, args, options) {
+  // Fake clients only need their test state and the fixture's search path.
+  // Never forward a real profile or provider credentials to these scripts.
+  const env = Object.fromEntries(Object.entries(options.env).filter(([key]) =>
+    key.startsWith('SCOUT_TEST_') || key === 'PATH'));
+  if (process.platform !== 'win32') return spawn(executable, args, { ...options, env });
+  if (executable !== options.env.PI_SCOUT_DOCKER_PATH) throw Error('Unexpected fixture client');
+  return spawn(process.execPath, [executable, ...args], { ...options, env });
+}
+const runnerSetup = `import { spawn } from 'node:child_process';
+import { createWorkerSetup } from ${JSON.stringify(moduleUrl.href)};
+const prepareWorker = createWorkerSetup({ spawn: ${fixtureSpawn.toString()} });
+`;
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'scout-setup-'));
@@ -39,7 +54,9 @@ if (command === '--version') {
   console.log('Docker version test'); process.exit(0);
 }
 if (command === 'info') {
-  if (process.env.SCOUT_TEST_STOPPED === client) process.exit(1);
+  if (process.env.SCOUT_TEST_STOPPED === client) {
+    console.error('permission denied on private-local-engine'); process.exit(1);
+  }
   console.log('linux'); process.exit(0);
 }
 if (command === 'image') {
@@ -70,7 +87,7 @@ console.log('C:\\\\package');
   await chmod(join(bin, 'wslpath'), 0o700);
   const env = { PI_SCOUT_DOCKER_PATH: join(bin, 'docker'), PATH: bin,
     SCOUT_TEST_STATE: state, SCOUT_TEST_LOG: log, WSL_DISTRO_NAME: 'Test' };
-  const prepare = createWorkerSetup({ desktopPath: join(bin, 'docker.exe') });
+  const prepare = createWorkerSetup({ desktopPath: join(bin, 'docker.exe'), spawn: fixtureSpawn });
   return { root, packageRoot, cacheRoot, state, log, bin, env, prepare,
     run: changes => prepare({ packageRoot, cacheRoot, env, ...changes }),
     calls: async () => {
@@ -81,7 +98,9 @@ console.log('C:\\\\package');
 
 function processRun(script, args, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Use only the disposable environment. A parent image or mode override
+    // would bypass the cold build or stop the runner before it takes a lock.
+    const child = spawn(process.execPath, [script, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr, pid: child.pid }));
@@ -111,7 +130,7 @@ test('Docker COPY inputs load and initialize the actual worker research module',
   assert.deepEqual(research.tools.map(tool => tool.name), ['research_sources', 'research_read', 'research_brief']);
 });
 
-test('cold build uses exact source identity; warm sessions reuse it and changed inputs rebuild', posix, async t => {
+test('cold build uses exact source identity; warm sessions reuse it and changed inputs rebuild', async t => {
   const fx = await fixture(t), stages = [];
   const cold = await fx.run({ onProgress: event => stages.push(event.stage) });
   assert.equal(cold.mode, 'public'); assert.match(cold.image, /^sha256:[a-f0-9]{64}$/);
@@ -129,10 +148,10 @@ test('cold build uses exact source identity; warm sessions reuse it and changed 
   assert.deepEqual(await readdir(fx.cacheRoot), []);
 });
 
-test('separate Pi processes share one cold build and receive the same immutable image', posix, async t => {
+test('separate Pi processes share one cold build and receive the same immutable image', async t => {
   const fx = await fixture(t);
   const runner = join(fx.root, 'runner.mjs');
-  await writeFile(runner, `import { prepareWorker } from ${JSON.stringify(moduleUrl.href)};
+  await writeFile(runner, `${runnerSetup}
 console.log(JSON.stringify(await prepareWorker({ packageRoot: process.argv[2], cacheRoot: process.argv[3] })));
 `);
   const env = { ...fx.env, SCOUT_TEST_BUILD_DELAY: '400' };
@@ -143,7 +162,7 @@ console.log(JSON.stringify(await prepareWorker({ packageRoot: process.argv[2], c
   assert.deepEqual(await readdir(fx.cacheRoot), []);
 });
 
-test('explicit image and offline mode are respected; invalid or missing override never builds', posix, async t => {
+test('explicit image and offline mode are respected; invalid or missing override never builds', async t => {
   const fx = await fixture(t), selected = `sha256:${'d'.repeat(64)}`;
   await writeFile(fx.state, JSON.stringify({ selected: { Id: selected, Config: {} } }));
   const value = await fx.run({ env: { ...fx.env, PI_SCOUT_WORKER_IMAGE: selected, PI_SCOUT_WORKER_MODE: 'offline', PI_SCOUT_DOCKER_HOST: 'unix:///selected.sock' } });
@@ -154,7 +173,9 @@ test('explicit image and offline mode are respected; invalid or missing override
   assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 0);
 });
 
-test('only a missing default CLI or WSL stub selects the Desktop fallback; stopped and explicit clients stay selected', posix, async t => {
+test('only a missing default CLI or WSL stub selects the Desktop fallback; stopped and explicit clients stay selected', {
+  skip: process.platform !== 'linux' && 'WSL client selection needs Linux',
+}, async t => {
   const fx = await fixture(t);
   const defaultEnv = { ...fx.env }; delete defaultEnv.PI_SCOUT_DOCKER_PATH;
   const stub = await fx.run({ env: { ...defaultEnv, SCOUT_TEST_STUB: '1' } });
@@ -174,7 +195,25 @@ test('only a missing default CLI or WSL stub selects the Desktop fallback; stopp
   }
 });
 
-test('build failure releases its lock and gives a sanitized retryable error', posix, async t => {
+test('engine access denial stays on the selected endpoint, redacts diagnostics and permits a retry', async t => {
+  const fx = await fixture(t);
+  const endpoint = 'npipe:////./pipe/fixture-engine';
+  const env = { ...fx.env, PI_SCOUT_DOCKER_HOST: endpoint };
+  await assert.rejects(fx.run({ env: { ...env, SCOUT_TEST_STOPPED: 'docker' } }), failure => {
+    assert.equal(failure.code, 'DOCKER_UNAVAILABLE');
+    assert.doesNotMatch(failure.message, /private-local-engine|fixture-engine/);
+    return true;
+  });
+  assert.deepEqual((await fx.calls()).map(({client, args}) => [client, ...args]), [
+    ['docker', '--host', endpoint, '--version'],
+    ['docker', '--host', endpoint, 'info', '--format', '{{.OSType}}'],
+  ]);
+  assert.match((await fx.run({env})).image, /^sha256:[a-f0-9]{64}$/);
+  assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 1);
+  assert.deepEqual(await readdir(fx.cacheRoot), []);
+});
+
+test('build failure releases its lock and gives a sanitized retryable error', async t => {
   const fx = await fixture(t);
   await assert.rejects(fx.run({ env: { ...fx.env, SCOUT_TEST_FAIL: '1' } }), failure => {
     assert.equal(failure.code, 'SETUP_BUILD'); assert.doesNotMatch(failure.message, /private diagnostic/); return true;
@@ -183,7 +222,7 @@ test('build failure releases its lock and gives a sanitized retryable error', po
   assert.match((await fx.run()).image, /^sha256:/);
 });
 
-test('cancellation stops the owned build before releasing the lock; captured output is bounded', posix, async t => {
+test('cancellation stops the owned build before releasing the lock; captured output is bounded', async t => {
   const fx = await fixture(t), controller = new AbortController();
   let builtPid;
   const work = fx.run({ signal: controller.signal, env: { ...fx.env, SCOUT_TEST_BUILD_DELAY: '30000' } });
@@ -201,7 +240,7 @@ test('cancellation stops the owned build before releasing the lock; captured out
   assert.deepEqual(await readdir(fx.cacheRoot), []);
 });
 
-test('a live setup owner is never reclaimed; waits cancel and dead owners can be recovered', posix, async t => {
+test('a live setup owner is never reclaimed; waits cancel and dead owners can be recovered', async t => {
   const fx = await fixture(t);
   await fx.run();
   const images = JSON.parse(await readFile(fx.state, 'utf8'));
@@ -210,9 +249,12 @@ test('a live setup owner is never reclaimed; waits cancel and dead owners can be
   const lock = join(fx.cacheRoot, `${hash}.lock`);
   await mkdir(lock); await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live', state: 'idle' }));
   const controller = new AbortController();
-  const waiting = fx.run({ signal: controller.signal });
-  setTimeout(() => controller.abort(), 100);
+  let waited = false;
+  const waiting = fx.run({ signal: controller.signal, onProgress: ({stage}) => {
+    if (stage === 'waiting for another Scout setup') { waited = true; controller.abort(); }
+  } });
   await assert.rejects(waiting, { code: 'SETUP_CANCELLED' });
+  assert.equal(waited, true);
   assert.equal(JSON.parse(await readFile(join(lock, 'owner.json'), 'utf8')).token, 'live');
   const deadScript = join(fx.root, 'done.mjs'); await writeFile(deadScript, '');
   const completed = await processRun(deadScript, [], fx.env);
@@ -223,11 +265,48 @@ test('a live setup owner is never reclaimed; waits cancel and dead owners can be
   assert.deepEqual(await readdir(fx.cacheRoot), []);
 });
 
-test('unconfirmed process settlement keeps the setup lock instead of permitting a duplicate build', posix, async t => {
+async function staleFixture(t) {
+  const fx = await fixture(t);
+  await fx.run();
+  const images = JSON.parse(await readFile(fx.state, 'utf8'));
+  const hash = Object.values(images)[0].Config.Labels['pi-scout.worker-source'];
+  await writeFile(fx.state, '{}');
+  const done = join(fx.root, 'done.mjs'); await writeFile(done, '');
+  const finished = await processRun(done, [], fx.env);
+  assert.equal(finished.code, 0);
+  const lock = join(fx.cacheRoot, `${hash}.lock`); await mkdir(lock);
+  return { fx, lock, ownerFile: join(lock, 'owner.json'), pid: finished.pid };
+}
+
+test('a cancelled waiter cannot reclaim an idle lock even after its owner exits', async t => {
+  const { fx, ownerFile, pid } = await staleFixture(t);
+  const record = JSON.stringify({ pid, token: 'cancelled', state: 'idle' });
+  await writeFile(ownerFile, record);
+  const controller = new AbortController();
+  await assert.rejects(fx.run({ signal: controller.signal, onProgress: ({stage}) => {
+    if (stage === 'waiting for another Scout setup') controller.abort();
+  } }), { code: 'SETUP_CANCELLED' });
+  assert.equal(await readFile(ownerFile, 'utf8'), record);
+  assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 1);
+});
+
+test('incomplete ownership cannot be reclaimed using a dead PID alone', async t => {
+  const { fx, ownerFile, pid } = await staleFixture(t);
+  for (const owner of [{ pid, state: 'idle' },
+    { pid, state: 'running', token: 'unknown', recoverable: 'false', childPid: pid, processGroup: false }]) {
+    const record = JSON.stringify(owner);
+    await writeFile(ownerFile, record);
+    await assert.rejects(fx.run(), { code: 'SETUP_LOCK_UNCERTAIN' });
+    assert.equal(await readFile(ownerFile, 'utf8'), record);
+  }
+  assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 1);
+});
+
+test('unconfirmed process settlement keeps the setup lock instead of permitting a duplicate build', async t => {
   const fx = await fixture(t), controller = new AbortController();
   const prepare = createWorkerSetup({
     spawn(executable, args, options) {
-      if (!args.includes('build')) return spawn(executable, args, options);
+      if (!args.includes('build')) return fixtureSpawn(executable, args, options);
       const child = new EventEmitter();
       child.stdout = new PassThrough(); child.stderr = new PassThrough();
       child.kill = () => false;
@@ -242,54 +321,67 @@ test('unconfirmed process settlement keeps the setup lock instead of permitting 
   assert.equal(JSON.parse(await readFile(join(fx.cacheRoot, locks[0], 'owner.json'), 'utf8')).pid, process.pid);
 });
 
-test('parent crash does not authorize a second build while its detached client remains alive', posix, async t => {
+test(process.platform === 'win32'
+  ? 'parent crash retains uncertain ownership on Windows and blocks a duplicate build'
+  : 'parent crash does not authorize a second build while its client remains alive', async t => {
   const fx = await fixture(t);
   const runner = join(fx.root, 'crash-runner.mjs');
-  await writeFile(runner, `import { prepareWorker } from ${JSON.stringify(moduleUrl.href)};
+  await writeFile(runner, `${runnerSetup}
 await prepareWorker({ packageRoot: process.argv[2], cacheRoot: process.argv[3] });
 `);
   const parent = spawn(process.execPath, [runner, fx.packageRoot, fx.cacheRoot], {
-    env: { ...process.env, ...fx.env, SCOUT_TEST_BUILD_DELAY: '1200' }, stdio: 'ignore',
+    env: { ...fx.env, SCOUT_TEST_BUILD_DELAY: '1200' }, stdio: 'ignore',
   });
   const exited = new Promise(resolve => parent.once('close', resolve));
   t.after(() => { try { parent.kill('SIGKILL'); } catch {} });
   let client, owner;
-  for (let n = 0; n < 300; n++) {
+  // Wait for the running-owner handshake rather than assuming how quickly
+  // four child processes start on a loaded machine.
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    assert.equal(parent.exitCode, null, 'Runner exited before the build handshake');
     client = (await fx.calls()).find(call => call.args.includes('build'));
     const locks = await readdir(fx.cacheRoot).catch(() => []);
     owner = undefined;
     if (locks[0]) {
       // The initial exclusive write may still be creating this record. Wait for
-      // the running-owner handshake before simulating a crash; other I/O errors
-      // still fail the test, and the bounded loop below remains unchanged.
+      // the running-owner handshake. Other I/O errors still fail the test.
       try { owner = JSON.parse(await readFile(join(fx.cacheRoot, locks[0], 'owner.json'), 'utf8')); }
       catch (error) { if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error; }
     }
-    if (client && owner?.state === 'running') break;
+    if (client && owner?.state === 'running' && owner.childPid === client.pid) break;
     await delay(10);
   }
-  assert.ok(client); assert.equal(owner.childPid, client.pid);
-  parent.kill('SIGKILL'); await exited;
+  assert.ok(client, 'Build never started');
+  assert.equal(owner?.state, 'running');
+  assert.equal(owner.childPid, client.pid);
   assert.doesNotThrow(() => process.kill(client.pid, 0));
-  const controller = new AbortController();
-  const waiting = fx.run({ signal: controller.signal });
-  setTimeout(() => controller.abort(), 150);
-  await assert.rejects(waiting, { code: 'SETUP_CANCELLED' });
+  assert.equal(parent.kill('SIGKILL'), true); await exited;
+  if (process.platform === 'win32') {
+    // The Windows job may stop the child with its parent. Either way the
+    // lock must survive because there is no provable process-group cleanup.
+    assert.equal(owner.recoverable, false);
+    await assert.rejects(fx.run(), { code: 'SETUP_LOCK_UNCERTAIN' });
+    const locks = await readdir(fx.cacheRoot);
+    assert.equal(locks.length, 1);
+    assert.deepEqual(JSON.parse(await readFile(join(fx.cacheRoot, locks[0], 'owner.json'), 'utf8')), owner);
+  } else {
+    assert.doesNotThrow(() => process.kill(client.pid, 0));
+    const controller = new AbortController();
+    const waiting = fx.run({ signal: controller.signal, onProgress: ({stage}) => {
+      if (stage === 'waiting for another Scout setup') controller.abort();
+    } });
+    await assert.rejects(waiting, { code: 'SETUP_CANCELLED' });
+  }
   assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 1);
   await delay(1300); // Let this test's orphaned fake build finish before removing its fixture.
 });
 
-test('unknown crashed spawn and incomplete lock fail clearly without replacing uncertain ownership', posix, async t => {
-  const fx = await fixture(t);
-  await fx.run();
-  const images = JSON.parse(await readFile(fx.state, 'utf8'));
-  const hash = Object.values(images)[0].Config.Labels['pi-scout.worker-source'];
-  await writeFile(fx.state, '{}');
-  const done = join(fx.root, 'done.mjs'); await writeFile(done, '');
-  const deadParent = (await processRun(done, [], fx.env)).pid;
-  const lock = join(fx.cacheRoot, `${hash}.lock`); await mkdir(lock);
-  const ownerFile = join(lock, 'owner.json');
-  for (const state of [{ state: 'starting' }, { state: 'running', childPid: deadParent, recoverable: false }]) {
+test('unknown crashed spawn and incomplete lock fail clearly without replacing uncertain ownership', async t => {
+  const { fx, lock, ownerFile, pid: deadParent } = await staleFixture(t);
+  for (const state of [{ state: 'starting' },
+    { state: 'running', childPid: process.pid, recoverable: false },
+    { state: 'running', childPid: deadParent, recoverable: false }]) {
     await writeFile(ownerFile, JSON.stringify({ pid: deadParent, token: 'uncertain', ...state }));
     await assert.rejects(fx.run(), { code: 'SETUP_LOCK_UNCERTAIN' });
     assert.equal(JSON.parse(await readFile(ownerFile, 'utf8')).token, 'uncertain');

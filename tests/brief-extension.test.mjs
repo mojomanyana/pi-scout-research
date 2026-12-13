@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -64,7 +64,7 @@ test('native local save/read and trusted peer resolver enforce branch, destinati
   const resolved = await resolveRef({authorize:exact});
   assert.equal(resolved.ok,true);
   assert.equal(resolved.sessionId,'source-session');
-  assert.equal(resolved.cwd,root);
+  assert.equal(resolved.cwd, await realpath(root));
   await resolved.assertCurrent();
   assert.equal((await resolveRef({sessionId:'wrong',authorize:exact})).status,'denied');
   endpoint = 'https://different.example/v1';

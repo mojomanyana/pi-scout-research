@@ -29,6 +29,13 @@ If Docker is closed or unavailable and you supply explicit `sourceUrls` (officia
 
 Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (2 MiB / 15s limit, no cookies). Open-ended web search still requires Docker isolation.
 
+In direct mode Scout asks the model to select exact, short lines from the displayed passages.
+The quoted text becomes the finding. Free-form responses stay unverified in the private brief.
+An unavailable page, a different release in the supplied URL, a prompt limit or an unresolved gap
+keeps the record incomplete. With usable extracts Scout returns a partial result. With no verified
+extract it returns an error and a reference to the incomplete record when one could be saved.
+A complete record still requires review for relevance, currency and conflicting evidence.
+
 Choose your normal Pi model. Ask, for example: “Use Scout to compare the current Node.js support policies for these two public libraries. Give me the relevant sources and uncertainty.” No special skill sequence is required. Scout captures the parent's selected model and thinking level at dispatch. Each model turn uses Pi's native provider/authentication support in the parent and consumes its normal usage allowance. Credentials stay outside the container.
 
 The tool accepts `question`, `scope` and optional `sourceUrls`. Send public material only. If you already know the relevant official documentation pages, provide up to six unique HTTPS URLs (each at most 2,000 characters after URL encoding, without credentials, spaces, control characters or fragments). With supplied URLs, the current worker limits research to those pages and the supplied catalog. It reads each applicable URL once, selects exact passages from up to 2 MiB of returned text per page, and shares a six-model-call budget across the request. Citation line numbers are local to the retained passage. The saved brief records unread pages and explicit release mismatches. For open-ended discovery, omit the URL list. A supplied URL does not verify publisher identity. Offline mode does not accept public source URLs or fetch them.

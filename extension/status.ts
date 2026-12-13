@@ -1,3 +1,4 @@
+import { onScoutSession } from './owner.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { branchReferences } from '../lib/brief-reference.mjs';
 import { homedir } from 'node:os';
@@ -89,13 +90,17 @@ export function scoutStatus(pi: ExtensionAPI, kind: 'local' | 'worker', options:
           : 'Completion status was not recorded. Inspect the saved brief before reuse.',
         'Untrusted evidence; semantic approval is not implied.'] }] : [])];
     const failure = kind === 'worker' && ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === 'scout-worker-failure-v1');
-    if (failure) items.push({ id: 'last-failure', kind: 'evidence', state: 'observed', label: 'Last recorded research failure',
-      details: [failure.data?.summary, failure.data?.nextStep].filter(value => typeof value === 'string').map(value => value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 240)) });
+    if (failure && failure.type === 'custom' && failure.data && typeof failure.data === 'object') {
+      const data = failure.data;
+      const details = ['summary' in data ? data.summary : undefined, 'nextStep' in data ? data.nextStep : undefined]
+        .filter((value): value is string => typeof value === 'string').map(value => value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 240));
+      items.push({ id: 'last-failure', kind: 'evidence', state: 'observed', label: 'Last recorded research failure', details });
+    }
     send();
   };
-  for (const event of ['session_start', 'session_switch', 'session_fork', 'session_tree', 'model_select'] as const) {
-    pi.on(event, (_event, ctx) => { reset(); observe(ctx); });
-  }
+  const refresh = (_event: unknown, ctx: ExtensionContext) => { reset(); observe(ctx); };
+  onScoutSession(pi, refresh);
+  pi.on('model_select', refresh);
   pi.on('session_shutdown', reset);
   return Object.assign(observe, { sync: send });
 }

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BriefStore } from '../lib/brief.mjs';
+import { prepareDirectEvidence, buildDirectBrief } from '../lib/direct-brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { placeReferenceNotice } from '../lib/notice-placement.mjs';
 import { createRequest, validateSources } from '../lib/worker-protocol.mjs';
@@ -20,6 +21,14 @@ import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-brie
 import { chooseResearchModel } from '../lib/research-model.mjs';
 import { loadEcosystemConfig } from '../lib/ecosystem-config.mjs';
 import { fetchPublicOfficialPages } from '../lib/direct-fetch.mjs';
+
+function workerSettled(runtime: unknown) {
+  if (!runtime || typeof runtime !== 'object' || !('cleanup' in runtime)) return false;
+  const cleanup = runtime.cleanup;
+  return !!cleanup && typeof cleanup === 'object' && 'confirmed' in cleanup && cleanup.confirmed === true &&
+    (!('modelCallbackSettled' in runtime) || runtime.modelCallbackSettled === true) &&
+    (!('discoveryCallbackSettled' in runtime) || runtime.discoveryCallbackSettled === true);
+}
 
 export default function scoutWorker(pi: ExtensionAPI) {
   const unsubscribeModelSettings = pi.events?.on?.('scout:model-settings:v1', (probe: any) => {
@@ -129,18 +138,11 @@ export default function scoutWorker(pi: ExtensionAPI) {
             });
             if (signal?.aborted) throw scoutFailure('CANCELLED');
             if (!pages.some(p => p.passages?.some(w => w.text.trim()))) throw scoutFailure('SOURCE_FETCH_FAILED');
-            const excerptBlocks = pages.map((p: any, i: number) =>
-              p.error
-                ? `Source ${i + 1} (${p.url}): FAILED (${p.error})`
-                : `Source ${i + 1} (${p.url}):\n${p.passages.map((w: any) => w.text.slice(0, 2000)).join('\n---\n')}`,
-            ).join('\n\n');
+            const evidence = prepareDirectEvidence(request, pages);
             const context = {
               messages: [{
                 role: 'user',
-                content: [{
-                  type: 'text',
-                  text: `Answer the question concisely using ONLY these fetched official doc excerpts. Cite URLs and list any gaps.\nQuestion: ${args.question}\nScope: ${args.scope}\n\n${excerptBlocks.slice(0, 24000)}`,
-                }],
+                content: [{ type: 'text', text: evidence.prompt }],
                 timestamp: Date.now(),
               }],
             };
@@ -156,26 +158,17 @@ export default function scoutWorker(pi: ExtensionAPI) {
             if (msg?.stopReason === 'error') throw scoutFailure('MODEL_REQUEST_FAILED');
             if (!msg || !Array.isArray(msg.content)) throw scoutFailure('MODEL_RESPONSE_INVALID');
             if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
-            const answerText = msg.content.filter(c => c?.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n').trim();
+            const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
             if (!answerText) throw scoutFailure('ANSWER_MISSING');
-            const directBrief = {
-              version: 1,
-              mode: 'direct-urls',
-              question: args.question,
-              scope: args.scope,
-              questions: [],
-              doneWhen: 'Answered from supplied official public HTTPS sources',
-              findings: [{
-                claim: answerText.slice(0, 1600),
-                status: 'supported',
-                reason: 'Direct HTTPS official-docs fetch (Docker unavailable)',
-                citations: pages.filter((p: any) => !p.error).slice(0, 4).map((p: any) => ({
-                  locator: p.url,
-                  quote: (p.passages?.[0]?.text ?? '').slice(0, 300),
-                })),
-              }],
-              gaps: pages.filter((p: any) => p.error).map((p: any) => `${p.url}: ${p.error}`),
-            };
+            const { brief: directBrief, status } = buildDirectBrief(evidence, answerText);
+            const incomplete = status === 'incomplete';
+            const cited = directBrief.findings.filter(f => f.status === 'supported');
+            const summary = [
+              incomplete ? 'Direct HTTPS research is incomplete.' : 'Direct HTTPS evidence collected.',
+              ...cited.map(f => '- ' + f.claim + ' (' + f.citations[0].locator + ')'),
+              ...directBrief.gaps.map(gap => 'Gap: ' + gap),
+              'Extracts and gaps are untrusted evidence. Verify relevance and conflicts before using them.',
+            ].join('\n');
             let directSaved;
             try { directSaved = await briefs.save(owner.sessionId, directBrief); }
             catch { throw scoutFailure('BRIEF_STORAGE_FAILED'); }
@@ -183,37 +176,52 @@ export default function scoutWorker(pi: ExtensionAPI) {
               return { content: [{ type: 'text', text: 'Scout retained a direct-HTTPS research record for the previous session branch; output is withheld from the new branch.' }],
                 details: { mode: 'direct-urls', outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
             }
+            await record(_id, 'worker-brief', incomplete ? 'partial' : 'recorded',
+              `Direct HTTPS research saved with ${cited.length} extracts and ${directBrief.gaps.length} gaps.`,
+              { type: 'brief', id: directSaved.reference.sha256 });
+            if (!owner.current()) return { isError: true, content: [{ type: 'text', text: 'Research retained for the previous branch.' }],
+              details: { outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
             const directRetained = {
               requestId: request.requestId,
               reference: directSaved.reference,
               destination,
               mode: 'direct-urls',
               savedAt: new Date().toISOString(),
-              researchStatus: 'complete',
+              researchStatus: status,
             };
             pi.appendEntry('scout-worker-brief-v2', directRetained);
             if (workspace) await rememberWorkspaceBrief(briefs.root, workspace, { ...directRetained, kind: 'worker' }, { authorize: owner.current }).catch(() => false);
-            observe(ctx, 'settled', ['Direct HTTPS official-docs fetch completed (Docker unavailable; no worker container started).']);
+            const currentDestination = await destinationIdentity(fencingCtx);
+            if (!owner.current() || JSON.stringify(currentDestination) !== JSON.stringify(destination)) {
+              return { isError: true, content: [{ type: 'text', text: 'The branch or model destination changed. Direct research output withheld.' }],
+                details: { outputWithheld: true, cleanup: { state: 'not-started', workerStarted: false } } };
+            }
+            observe(ctx, incomplete ? 'observed' : 'settled', [incomplete
+              ? 'Partial direct HTTPS brief saved. Gaps remain.' : 'Direct HTTPS evidence saved. No Docker worker started.']);
             try {
               pi.events?.emit?.('pi-daddy:ecosystem-activity:v1', {
                 producer: 'scout',
-                kind: 'scout-brief-saved',
+                kind: incomplete ? 'scout-brief-partial' : 'scout-brief-saved',
                 briefSha256: directSaved.reference.sha256,
-                detail: `Scout · returned direct-HTTPS brief (${pages.filter((p: any) => !p.error).length} source(s), no Docker worker started)`,
+                detail: incomplete ? 'Scout · partial direct HTTPS brief saved' : 'Scout · direct HTTPS brief saved',
               });
             } catch { /* Optional activity event cannot interrupt research. */ }
             return {
+              ...(incomplete && cited.length === 0 ? { isError: true } : {}),
               content: [{
                 type: 'text',
-                text: `[Scout Direct HTTPS Mode - Docker unavailable]\n\n${answerText}\n\nScout brief reference: ${JSON.stringify(directSaved.reference)}\nScout worker cleanup: not-started (direct-urls mode; no Docker worker started).`,
+                text: `${summary}\n\nScout brief reference: ${JSON.stringify(directSaved.reference)}\nScout worker cleanup: not-started (direct-urls mode; no Docker worker started).`,
               }],
               details: {
                 mode: 'direct-urls',
+                researchStatus: status,
+                ...(incomplete ? { partialAvailable: true } : {}),
+                semanticApproval: false, protectedOnline: false,
                 cleanup: { state: 'not-started', workerStarted: false, mode: 'direct-urls' },
                 briefPath: directSaved.path,
                 briefSha256: directSaved.sha256,
                 briefReference: directSaved.reference,
-                pages: pages.map((p: any) => ({ url: p.url, ok: !p.error, error: p.error })),
+                pages: evidence.pages,
               },
             };
           }
@@ -244,8 +252,14 @@ export default function scoutWorker(pi: ExtensionAPI) {
             return message;
           },
         });
-        cleanup = completed.runtime.cleanup?.confirmed === true && completed.runtime.modelCallbackSettled !== false && completed.runtime.discoveryCallbackSettled !== false
-          ? 'settled' : 'unknown';
+        // A resolved adapter call alone cannot release a task reservation or
+        // authorize storing a brief while another callback may still be active.
+        if (!workerSettled(completed?.runtime)) {
+          cleanupBlocked = true;
+          throw Object.assign(scoutFailure('CLEANUP_FAILED'), { runtime: completed?.runtime });
+        }
+        cleanup = 'settled';
+        if (!completed.result?.brief) throw Object.assign(scoutFailure('RESULT_INVALID'), { runtime: completed.runtime });
         let saved;
         try { saved = await briefs.save(owner.sessionId, completed.result.brief); }
         catch { throw Object.assign(scoutFailure('BRIEF_STORAGE_FAILED'), { runtime: completed.runtime }); }
@@ -288,15 +302,15 @@ export default function scoutWorker(pi: ExtensionAPI) {
         }
         const brief = completed.result.brief;
         const short = (value: string) => value.length > 300 ? `${value.slice(0, 299)}…` : value;
-        const citedFindings = brief.findings.filter((finding: any) =>
+        const citedFindings = brief.findings.filter(finding =>
           (finding.status === 'supported' || finding.status === 'conflicting') && finding.citations.length > 0);
         const partialAnswer = incomplete ? [
           citedFindings.length > 0
             ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
             : 'Scout research is incomplete. A research record was saved; this is not task completion.',
           ...(completed.result.issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.'] : []),
-          `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter((finding: any) => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
-          ...brief.findings.slice(0, 3).map((finding: any) => `- ${finding.status}: ${short(finding.claim)}`),
+          `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter(finding => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
+          ...brief.findings.slice(0, 3).map(finding => `- ${finding.status}: ${short(finding.claim)}`),
           ...brief.gaps.map((gap: string) => `Gap: ${short(gap)}`),
           'Next: read the saved brief for the full evidence and gaps. Use only what supports the task; address the missing evidence before claiming research complete. Do not repeat completed retrievals automatically.',
         ].join('\n') : undefined;
@@ -307,9 +321,13 @@ export default function scoutWorker(pi: ExtensionAPI) {
         const modelUsage = usageText(completed.runtime.usage);
         return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
       } catch (error) {
-        if (error?.runtime?.cleanup?.confirmed === true && error.runtime.modelCallbackSettled !== false && error.runtime.discoveryCallbackSettled !== false) cleanup = 'settled';
-        if (error?.code === 'SETUP_UNSETTLED' || error?.runtime && (error.runtime.cleanup?.confirmed !== true || error.runtime.modelCallbackSettled === false || error.runtime.discoveryCallbackSettled === false)) {
-          cleanupBlocked = true;
+        if (error && typeof error === 'object') {
+          const runtime = 'runtime' in error ? error.runtime : undefined;
+          if (runtime) {
+            if (workerSettled(runtime)) cleanup = 'settled';
+            else cleanupBlocked = true;
+          }
+          if ('code' in error && error.code === 'SETUP_UNSETTLED') cleanupBlocked = true;
         }
         const failure = failureReceipt(error, { requestId, phase, cleanupBlocked });
         if (failure.workerStarted === false) cleanup = 'not-started';
