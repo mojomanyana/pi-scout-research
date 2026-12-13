@@ -69,11 +69,11 @@ export default function research(pi: ExtensionAPI) {
   const skillFiles = ['../research/SKILL.md', '../scout-public/SKILL.md'].map(file => fileURLToPath(new URL(file, import.meta.url)));
   const requestedSessions = new Set<string>();
   const sessionKey = (ctx: ExtensionContext) => { try { return ctx.sessionManager.getSessionId(); } catch { return ''; } };
-  const activateScoutTools = (event: { prompt?: unknown } | undefined, ctx: ExtensionContext) => {
+  const activateScoutTools = (event: unknown, ctx: ExtensionContext) => {
     if (process.env.PI_SCOUT_DEFER_TOOLS === '1') return;
     const key = sessionKey(ctx);
     let wanted = process.env.PI_SCOUT_EAGER_TOOLS === '1' || requestedSessions.has(key) ||
-      researchRequested(event?.prompt, { localSources });
+      researchRequested(event && typeof event === 'object' && 'prompt' in event ? event.prompt : undefined, { localSources });
     if (!wanted) { try { wanted = branchUsesScout(ctx.sessionManager.getBranch()); } catch { /* no branch yet */ } }
     if (!wanted) return;
     requestedSessions.add(key);

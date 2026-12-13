@@ -4,13 +4,11 @@ These suites exercise protocol validation, exact brief references,
 branch/destination revocation, native Pi extension loading, the optional Daddy
 definition, fake Docker ownership/cleanup, and automatic worker preparation.
 
-Use Node 24.19.0 on Linux or WSL. Docker executables, model responses and credentials
-in these tests are synthetic. The tests do not start Docker or contact a model
-provider, and do not establish protected online egress or live research quality.
+CI uses Node 24.19.0 on Linux. Windows can also run the fake Docker setup tests, except for WSL client selection. To exercise the real image separately, set SCOUT_TEST_WORKER_IMAGE to the immutable ID of a fresh build. Leave this variable unset for offline checks. Offline checks use synthetic clients, responses and credentials. They do not establish protected online egress or live research quality.
 
 Install direct test dependencies into a separate directory with scripts disabled:
 
-    npm install --prefix /tmp/scout-test-deps --ignore-scripts --no-audit --no-fund --save-exact @earendil-works/pi-coding-agent@1.5.2 @earendil-works/pi-ai@1.5.2 typebox@1.4.7 pi-daddy@0.59.1
+    npm install --prefix /tmp/scout-test-deps --ignore-scripts --no-audit --no-fund --save-exact @earendil-works/pi-coding-agent@1.6.1 @earendil-works/pi-ai@1.6.1 typebox@1.4.7 pi-daddy@1.2.0
 
 From this repository root:
 

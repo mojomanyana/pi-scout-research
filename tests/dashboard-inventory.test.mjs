@@ -152,7 +152,15 @@ test('readiness respects explicit overrides, WSL fallback, stopped engine and ca
   assert.equal(explicit.calls.some(call => call.args.includes('context')), false);
   const fallback = fakeDocker({ missing: true });
   const ready = await probeLocalDocker({ spawn: fallback.spawn, desktopPath: 'desktop.exe', env: { WSL_DISTRO_NAME: 'fixture', DOCKER_HOST: '', DOCKER_CONTEXT: '' } });
-  assert.equal(ready.state, 'observed'); assert.equal(fallback.calls.at(-1).args[1], 'npipe:////./pipe/dockerDesktopLinuxEngine');
+  if (process.platform === 'linux') {
+    assert.equal(ready.state, 'observed');
+    assert.equal(fallback.calls.at(-1).args[1], 'npipe:////./pipe/dockerDesktopLinuxEngine');
+  } else {
+    // A WSL environment variable alone must not select the Linux fallback on native hosts.
+    assert.equal(ready.state, 'unavailable');
+    assert.ok(fallback.calls.length > 0);
+    assert.ok(fallback.calls.every(call => call.executable === 'docker'));
+  }
   const controller = new AbortController(); controller.abort();
   const none = fakeDocker(); assert.equal(await probeLocalDocker({ spawn: none.spawn, signal: controller.signal }), undefined); assert.equal(none.calls.length, 0);
 });

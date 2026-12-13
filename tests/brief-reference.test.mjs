@@ -50,12 +50,16 @@ test('saving an existing brief reuses exact bytes and refuses a changed or overs
   await writeFile(saved.path,'x'.repeat(25000));
   await assert.rejects(store.save('owner',brief),/Existing brief/);
 });
-test('retained file links do not bypass the exact reference boundary', { skip: process.platform === 'win32' && 'Linux symlink semantics checked in native acceptance' }, async t => {
+test('retained file links do not bypass the exact reference boundary', async t => {
   const { root, saved } = await setup(t);
   const outside = join(root, 'outside.json');
   await writeFile(outside, await readFile(saved.path));
   await unlink(saved.path);
-  await symlink(outside, saved.path);
+  try { await symlink(outside, saved.path, 'file'); }
+  catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return t.skip('Creating a file symlink requires permission');
+    throw error;
+  }
   assert.equal((await readBriefReference(root, saved.reference, { authorize: allow })).status, 'stale');
 });
 test('new saved briefs are byte-bounded even when JavaScript character count is small', async t => {

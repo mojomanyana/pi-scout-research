@@ -54,6 +54,69 @@ async function fixture(t, callback, setup = async ({ env }) => ({ image: env.PI_
     setThinking: value => { thinking = value; } };
 }
 
+test('direct fallback keeps unsupported text and missing sources incomplete on every surface', enabled, async t => {
+  const agentDir = await mkdtemp(join(tmpdir(), 'scout-profile-'));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  const fx = await fixture(t, () => assert.fail('unexpected worker'), async () => {
+    throw Object.assign(Error('offline fixture'), { code: 'DOCKER_UNAVAILABLE' });
+  }, { PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_DIRECT_URLS: '1', PI_CODING_AGENT_DIR: agentDir });
+  const events = [], history = [];
+  fx.bus.on('pi-daddy:ecosystem-activity:v1', event => events.push(event));
+  fx.bus.on('pi.task-history.v1.bind', binding => binding.accept(row => { history.push(row); }));
+  const source = 'https://93.184.216.34/v1';
+  t.mock.method(globalThis, 'fetch', async url => url === source
+    ? new Response('Version 1 only.') : new Response('', { status: 503 }));
+  let reply = 'Version 99 is available.';
+  let endpoint = model.baseUrl;
+  const ctx = { cwd: agentDir, model, modelRegistry: {
+    getApiKeyAndHeaders: async () => ({ ok: true, baseUrl: endpoint }),
+    streamSimple: () => ({ result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: reply }] }) }),
+  }, sessionManager: { getSessionId: () => 'direct-gap', getBranch: () => fx.entries } };
+  const run = async (urls, name) => {
+    const result = await fx.tool.execute(name, { question: 'Which version?', scope: 'Public', sourceUrls: urls },
+      new AbortController().signal, undefined, ctx);
+    const saved = JSON.parse(await readFile(result.details.briefPath, 'utf8'));
+    const retained = fx.entries.at(-1).data;
+    assert.equal(retained.reference.sha256, result.details.briefReference.sha256);
+    return { result, saved, retained };
+  };
+  const missing = source + '/missing';
+  const bad = await run([source, missing], 'bad');
+  assert.equal(bad.saved.findings[0].status, 'unverified');
+  assert.equal(bad.saved.findings[0].citations.length, 0);
+  assert.equal(bad.result.isError, true);
+  assert.doesNotMatch(bad.result.content[0].text, /Version 99/);
+  reply = JSON.stringify({ extracts: [{ sourceId: 'p1-1', quote: 'Version 1 only.' }], gaps: [] });
+  const partial = await run([source, missing], 'partial');
+  assert.equal(partial.saved.findings[0].status, 'supported');
+  assert.equal(partial.result.isError, undefined);
+  for (const { saved, result, retained } of [bad, partial]) {
+    assert.match(saved.gaps.join(' '), /503/);
+    assert.equal(retained.researchStatus, 'incomplete');
+    assert.equal(result.details.researchStatus, 'incomplete');
+    assert.equal(result.details.partialAvailable, true);
+    assert.equal(result.details.semanticApproval, false);
+    assert.match(result.content[0].text, /incomplete/i);
+  }
+  const full = await run([source], 'good');
+  assert.equal(full.saved.findings[0].claim, 'Version 1 only.');
+  assert.equal(full.saved.findings[0].citations[0].locator, source);
+  assert.equal(full.retained.researchStatus, 'complete');
+  assert.equal(full.result.details.researchStatus, 'complete');
+  assert.equal(full.result.details.partialAvailable, undefined);
+  assert.equal(full.result.details.semanticApproval, false);
+  assert.deepEqual(events.map(e => e.kind), ['scout-brief-partial', 'scout-brief-partial', 'scout-brief-saved']);
+  assert.deepEqual(history.filter(e => e.evidence).map(e => e.state), ['partial', 'partial', 'recorded']);
+  ctx.modelRegistry.streamSimple = () => ({ result: async () => {
+    endpoint = 'https://other.invalid';
+    return { stopReason: 'stop', content: [{ type: 'text', text: reply }] };
+  } });
+  const changed = await fx.tool.execute('changed', { question: 'Which version?', scope: 'Public', sourceUrls: [source] },
+    new AbortController().signal, undefined, ctx);
+  assert.equal(changed.details.outputWithheld, true);
+  assert.doesNotMatch(JSON.stringify(changed), /Version 1 only/);
+});
+
 test('direct HTTPS reports source, provider and answer failures before publishing success', enabled, async t => {
   const agentDir = await mkdtemp(join(tmpdir(), 'scout-direct-profile-'));
   t.after(() => rm(agentDir, { recursive: true, force: true }));
@@ -72,6 +135,8 @@ test('direct HTTPS reports source, provider and answer failures before publishin
   const fail = () => { throw Error('private-provider-diagnostic'); };
   for (const [reply, expected] of [[message('   '),'ANSWER_MISSING'],[fail,'MODEL_REQUEST_FAILED'],
     [message('private-provider-diagnostic','error'),'MODEL_REQUEST_FAILED'],
+    [()=>({result:async()=>({stopReason:'stop',content:[
+      {type:'thinking',thinking:'private-provider-diagnostic'},{type:'toolCall',text:'private-provider-diagnostic'}]})}),'ANSWER_MISSING'],
     [()=>({result:async()=>fail()}),'MODEL_REQUEST_FAILED'],[message('partial','length'),'MODEL_INCOMPLETE']]) {
     response = reply;
     const result = await run();
@@ -80,10 +145,11 @@ test('direct HTTPS reports source, provider and answer failures before publishin
     assert.equal(fx.entries.at(-1).data.code,expected);
     assert.doesNotMatch(JSON.stringify(result),/private-provider-diagnostic/);
   }
-  response = message('Fixture answer');
+  response = message(JSON.stringify({ extracts: [{ sourceId: 'p1-1', quote: 'Fixture evidence' }], gaps: [] }));
   const success = await run();
   assert.equal(success.details.mode,'direct-urls');
-  assert.match(success.content[0].text,/Fixture answer/);
+  assert.match(success.content[0].text,/Fixture evidence/);
+  assert.equal(success.details.researchStatus, 'complete');
   fetchOk = false;
   const before = calls;
   assert.equal((await run()).details.failure.code,'SOURCE_FETCH_FAILED');
@@ -432,12 +498,12 @@ test('native Pi tool execution preserves failure status and a bounded session re
 });
 
 test('session and branch changes during failure cannot append or publish diagnostics to the new owner', enabled, async t => {
-  for (const event of ['session_switch', 'session_tree']) {
+  for (const event of ['session_start', 'session_switch', 'session_fork', 'session_tree']) {
     let fx, ctx, sessionId = 'old-owner';
     const publications = [];
     fx = await fixture(t, async () => {
       if (event === 'session_switch') sessionId = 'new-owner';
-      for (const handler of fx.extension.handlers.get(event)) await handler({}, ctx);
+      for (const handler of fx.extension.handlers.get(event)) await handler({type:event,reason:'resume'}, ctx);
       publications.length = 0;
       throw Object.assign(new Error('Private failure content'), { code: 'SOURCE_FETCH_FAILED', runtime: { cleanup: { confirmed: true } } });
     });
@@ -637,4 +703,44 @@ test('first approved page fetch is admitted once; cached access stays free and s
   await assert.rejects(cancelled);
   assert.equal(fx.entries.some(entry => entry.data.id === 'cancelled'), false);
   assert.deepEqual(finished, ['settled', 'settled', 'settled']);
+});
+
+test('a resolved worker with unfinished cleanup or callbacks cannot save a brief or allow a second launch', enabled, async t => {
+  for (const runtime of [
+    {cleanup:{confirmed:false}},
+    {cleanup:{confirmed:true},modelCallbackSettled:false},
+    {cleanup:{confirmed:true},discoveryCallbackSettled:false},
+    {cleanup:{confirmed:true},modelCallbackSettled:'yes'},
+  ]) {
+    let launches = 0;
+    const fx = await fixture(t, async () => {
+      launches++;
+      return { runtime, result: { answer:'private unfinished result', status:'incomplete',
+        brief:{version:1, question:'Test', scope:'Fixture', questions:[], doneWhen:'Report', findings:[], gaps:['Missing']} } };
+    });
+    const ctx = { model, sessionManager: { getSessionId: () => 'unfinished', getBranch: () => fx.entries } };
+    const invoke = () => fx.tool.execute('one',{question:'Test',scope:'Fixture'},new AbortController().signal,undefined,ctx);
+    const result = await invoke();
+    assert.equal(result.isError,true);
+    assert.equal(result.details.failure?.furtherWorkBlocked,true);
+    assert.doesNotMatch(JSON.stringify(result),/private unfinished result/);
+    assert.equal(fx.entries.some(row=>row.customType==='scout-worker-brief-v2'),false);
+    await assert.rejects(invoke(),/did not settle/);
+    assert.equal(launches,1);
+  }
+});
+
+test('a settled runner without a result fails validation before storage and permits a deliberate retry', enabled, async t => {
+  let launches = 0;
+  const fx = await fixture(t, async () => {
+    launches++;
+    return {runtime:{cleanup:{confirmed:true},modelCallbackSettled:true}};
+  });
+  const ctx={model,sessionManager:{getSessionId:()=>'empty',getBranch:()=>fx.entries}};
+  for (let i=0;i<2;i++) {
+    const failed = await fx.tool.execute('test'+i,{question:'Test',scope:'Fixture'},new AbortController().signal,undefined,ctx);
+    assert.equal(failed.details.failure.code,'RESULT_INVALID');
+    assert.equal(launches,i+1);
+    assert.ok(fx.entries.every(row=>row.customType==='scout-worker-failure-v1'));
+  }
 });

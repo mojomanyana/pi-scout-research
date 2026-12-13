@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-13
+
+- Direct URL research now checks selected passages against the supplied pages. Exact source lines can support a finding. Unverified answers and missing pages stay visible as gaps. An exact quote still needs a relevance check.
+- Scout withholds a brief when a worker returns before cleanup or a callback finishes. A missing result now fails validation. Session changes invalidate earlier work.
+- A cancelled setup request leaves ownership intact. Recovery checks the owner and its build client before retiring a stale lock. Incomplete records stop another build.
+- Windows now runs additional setup and saved-brief link checks. If you pin a Docker worker image, rebuild it from this version and select the new immutable ID.
+
 ## 1.3.0 - 2026-11-30
 
 - Scout tools are declared only when a turn needs research: when the message asks for research or runs a Scout skill, when the model reads a Scout skill file (from its next request), or when the branch already holds a Scout record. `research_sources` and `research_read` are declared only with a configured catalog or web profile. The tools stay callable from other tools, including Daddy's parent-run proxy for a governed `scout-public` child. Set `PI_SCOUT_EAGER_TOOLS=1` to restore first-turn activation; `PI_SCOUT_DEFER_TOOLS=1` still disables automatic activation.

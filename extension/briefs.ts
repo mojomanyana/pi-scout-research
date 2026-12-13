@@ -1,3 +1,4 @@
+import { onScoutSession } from './owner.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { homedir } from 'node:os';
@@ -31,7 +32,8 @@ export default function scoutBriefs(pi: ExtensionAPI) {
   let owner: ExtensionContext | undefined;
   let epoch = 0;
   const bind = (_event: unknown, ctx: ExtensionContext) => { owner = ctx; epoch++; };
-  for (const event of ['session_start', 'session_switch', 'session_fork', 'session_tree', 'model_select'] as const) pi.on(event, bind);
+  onScoutSession(pi, bind);
+  pi.on('model_select', bind);
   pi.on('session_shutdown', () => { owner = undefined; epoch++; });
   pi.registerTool({
     name: 'scout_brief_read', label: 'Read saved Scout brief',
@@ -93,7 +95,7 @@ export default function scoutBriefs(pi: ExtensionAPI) {
         return ctx === owner && epoch === observed && await validAssignedDestination(ctx, request.childModel);
       };
       const value = await readBriefReference(root, request.reference, { offset: request.offset, maxBytes: request.maxBytes, authorize });
-      if (!value.ok) return request.reply({ ...identity, ...value });
+      if (!value.ok || !value.reference) return request.reply({ ...identity, ...value });
       try {
         pi.events.emit('pi-daddy:ecosystem-activity:v1', {
           producer: 'scout',
