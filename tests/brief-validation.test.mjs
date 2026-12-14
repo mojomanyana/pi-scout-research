@@ -119,3 +119,28 @@ test('exact-field validation refuses unknown brief, finding and citation fields 
   }
   assert.equal(validateBrief(valid(), catalog, { exactFields: true }).findings[0].citations[0].sha256, source.sha256);
 });
+
+test('a manifest citation preserves the JSON value and derives provenance from the active catalog', () => {
+  const text = JSON.stringify('>=24');
+  const requirement = { id: 'node', title: 'Node requirement', locator: 'project:package.json#/engines/node',
+    retrievedAt: '2026-11-15T00:00:00Z', text, sha256: digest(text) };
+  const project = new Catalog({ version: 1, sources: [requirement] });
+  const citation = { sourceId: 'node', start: 1, end: 1, quote: text };
+  const submitted = { question: 'What Node range is declared?', scope: 'Current package.json',
+    questions: [], doneWhen: 'Cite the declared Node requirement.', gaps: [],
+    findings: [{ claim: text, status: 'supported', reason: 'Declared range only.', citations: [citation] }] };
+  const checked = validateBrief(submitted, project, { exactFields: true });
+  assert.deepEqual(checked.findings[0].citations[0], {
+    ...citation, locator: requirement.locator, sha256: requirement.sha256, retrievedAt: requirement.retrievedAt,
+  });
+  // Revalidation must replace metadata supplied by the retained brief.
+  const replay = structuredClone(checked);
+  Object.assign(replay.findings[0].citations[0], {
+    locator: 'project:package.json#/version', sha256: digest('>=24'), retrievedAt: '2026-11-14T00:00:00Z',
+  });
+  assert.deepEqual(validateBrief(replay, project), checked);
+
+  const updated = JSON.stringify('>=25');
+  const changed = new Catalog({ version: 1, sources: [{ ...requirement, text: updated, sha256: digest(updated) }] });
+  assert.throws(() => validateBrief(checked, changed), error => briefCorrection(error)?.code === 'QUOTE_NOT_EXACT');
+});
