@@ -233,7 +233,7 @@ test('selected Pi chat catalog metadata is accepted without credential-bearing f
   assert.deepEqual(failures, []);
 });
 
-test('native-loaded extension captures model, forwards only worker context, saves branch brief and refuses overlapping work', enabled, async t => {
+test('native-loaded extension captures model, forwards only worker context, saves branch brief and cancels queued work', enabled, async t => {
   let enter;
   const entered = new Promise(resolve => { enter = resolve; });
   let release;
@@ -270,7 +270,10 @@ test('native-loaded extension captures model, forwards only worker context, save
   await assert.rejects(picking, { name: 'AbortError' });
   const resultPromise = fx.tool.execute('one', { question: 'Public fixture question', scope: 'Public fixture scope' }, signal, undefined, ctx);
   await entered;
-  await assert.rejects(fx.tool.execute('two', { question: 'Another', scope: 'Public' }, signal, undefined, ctx), /already running/);
+  const queuedCancel = new AbortController();
+  const queued = fx.tool.execute('two', { question: 'Another', scope: 'Public' }, queuedCancel.signal, undefined, ctx);
+  queuedCancel.abort();
+  await assert.rejects(queued, { name: 'AbortError' });
   fx.setThinking('max');
   release();
   const result = await resultPromise;
@@ -568,6 +571,27 @@ test('provider stop errors are classified without forwarding their private error
   assert.equal(JSON.stringify({ result, entries: fx.entries }).includes('secret-native-provider-response'), false);
 });
 
+test('the host reports a budget stop without counting a blocked provider call or suggesting reconnection', enabled, async t => {
+  let calls = 0;
+  const fx = await fixture(t, async opts => {
+    await opts.onModelRequest({ messages: [] }, opts.signal);
+    await assert.rejects(opts.onModelRequest({ messages: [] }, opts.signal), /limit reached/);
+    throw Object.assign(Error('model error'), { code: 'WORKER_ERROR', runtime: {
+      failure: { code: 'MODEL_REQUEST_FAILED' }, cleanup: { confirmed: true }, modelCallbackSettled: true } });
+  }, undefined, { PI_SCOUT_MAX_CALLS: '1' });
+  const ctx = { model, modelRegistry: { streamSimple: () => ({ result: async () => {
+      calls++;
+      return { stopReason: 'stop', content: [], usage: { input: 10, output: 2, cacheRead: 8, cacheWrite: 0, totalTokens: 20 } };
+    } }) }, sessionManager: {getSessionId: () => 'limit-owner', getBranch: () => fx.entries} };
+  const result = await fx.tool.execute('limited', { question: 'Example', scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+  assert.equal(calls, 1);
+  assert.equal(result.details.stopped, 'calls');
+  assert.equal(result.details.failure.code, 'REQUEST_LIMIT');
+  assert.equal(result.details.failure.usage.calls.started, 1);
+  assert.equal(result.usage.totalTokens, 20);
+  assert.doesNotMatch(result.content.map(c => c.text).join(' '), /login|reconnect/);
+});
+
 test('a brief storage failure retains completed host usage without claiming the brief was saved', enabled, async t => {
   const usage = { source: 'host-provider-responses', calls: { started: 2, settled: 2, measured: 1, unmeasured: 1, pending: 0 },
     tokens: { input: 10, output: 2, cacheRead: 100, cacheWrite: 0, totalTokens: 112 }, coverage: 'partial' };
@@ -743,4 +767,32 @@ test('a settled runner without a result fails validation before storage and perm
     assert.equal(launches,i+1);
     assert.ok(fx.entries.every(row=>row.customType==='scout-worker-failure-v1'));
   }
+});
+
+test('native concurrent searches queue behind settlement, share an exact repeat and return one host usage record per actual search',enabled,async t=>{
+  const order = [];
+  const fx=await fixture(t,async opts=>{
+    const question=opts.request.question;
+    order.push('begin '+question);
+    await opts.onModelRequest({messages:[]},opts.signal);
+    await new Promise(r=>setTimeout(r,4));
+    order.push('end '+question);
+    const brief={version:1,question,scope:opts.request.scope,questions:[],doneWhen:'Check',findings:[],gaps:['No supporting example.']};
+    return {result:{status:'incomplete',brief},runtime:{cleanup:{confirmed:true},modelCallbackSettled:true}};
+  });
+  const entries=[{type:'message',id:'first',message:{role:'user'}}];
+  const ctx={cwd:fx.root,model,modelRegistry:{getApiKeyAndHeaders:async()=>({ok:true}),
+    streamSimple:()=>({result:async()=>({stopReason:'stop',content:[],usage:{input:3,output:2,cacheWrite:0,cacheRead:5,totalTokens:10,cost:{input:0.2,output:0.05,total:0.25}}})})},
+    sessionManager:{getSessionId:()=> 'queue', getBranch:()=>entries.concat(fx.entries)}};
+  const query=(question,i)=>fx.tool.execute('call'+i,{question,scope:'Fixture'},new AbortController().signal,undefined,ctx);
+  const answers=await Promise.all(['a','b','c','d','b','e'].map(query));
+  assert.deepEqual(order,['begin a','end a','begin b','end b','begin c','end c','begin d','end d']);
+  assert.equal(answers[0].usage.cost.total,0.25);
+  assert.equal(answers[0].usage.totalTokens,10);
+  assert.equal(answers[3].details.researchBudget.tokens,40);
+  assert.equal(answers[4].details.stopped,'duplicate');
+  assert.equal(answers[5].details.stopped,'searches');
+  assert.equal(answers[5].usage,undefined);
+  entries.push({type:'message',id:'next',message:{role:'user'}});
+  assert.equal((await query('a',6)).details.researchBudget.tokens,10);
 });

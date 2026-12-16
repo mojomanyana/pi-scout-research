@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 - 2026-12-17
+
+- Queue concurrent searches, skip exact repeats after saving a brief and share a per-request allowance of four searches, twelve model calls and 120,000 reported tokens. The last response may cross the token threshold. See the README for overrides.
+- Return measured usage and available prices to Pi, including failed research. Explain when a limit prevents another model call.
+- Keep relevant passages from large pages when possible, mark gaps and reduce the default preview length.
+- Allow a local brief to reuse verified worker citations on the active branch while retaining the original source and incomplete status.
+
 ## 1.4.0 - 2026-12-13
 
 - Direct URL research now checks selected passages against the supplied pages. Exact source lines can support a finding. Unverified answers and missing pages stay visible as gaps. An exact quote still needs a relevance check.

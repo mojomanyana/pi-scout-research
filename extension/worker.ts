@@ -16,6 +16,7 @@ import { usageText } from '../lib/worker-usage.mjs';
 import { scoutStatus } from './status.ts';
 import { bindTaskDispatch, finishTaskDispatch, type CleanupState, type DispatchReceipt } from './task-dispatch.ts';
 import { bindTaskHistory } from './task-history.ts';
+import { researchQueue } from './research-control.mjs';
 import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 import { chooseResearchModel } from '../lib/research-model.mjs';
@@ -42,13 +43,14 @@ export default function scoutWorker(pi: ExtensionAPI) {
     'PI_SCOUT_DOCKER_PATH', 'PI_SCOUT_DOCKER_HOST'].flatMap(key =>
       process.env[key] === undefined ? [] : [[key, process.env[key]]]));
   const briefs = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
+  const schedule = researchQueue();
   let busy = false;
   let cleanupBlocked = false;
   const observe = scoutStatus(pi, 'worker', { dockerConfiguration: configuration, workerState: () => ({ busy, cleanupBlocked }) });
   pi.registerTool({
     name: 'scout_research', label: 'Scout research',
     exposure: 'deferred' as const,
-    description: 'Research a public question in a separate Docker worker and return a sourced brief. Supply known HTTPS URLs in sourceUrls to fetch them directly in parallel. Send only public question, scope and URLs, never private code or secrets.',
+    description: 'Research a public question in a separate Docker worker and return a sourced brief. Group up to six related HTTPS URLs in sourceUrls. One worker runs at a time. Reuse existing briefs. Stop when the question is answered or the request limit is reached. Send only public question, scope and URLs, never private code or secrets.',
     parameters: Type.Object({
       question: Type.String({ minLength: 1, maxLength: 4000 }),
       scope: Type.String({ minLength: 1, maxLength: 4000 }),
@@ -56,293 +58,299 @@ export default function scoutWorker(pi: ExtensionAPI) {
         description: 'Known exact public HTTPS source URLs; no credentials or fragments. Public mode only. These are retrieval targets, not proof of official ownership or evidence already checked.' })),
     }, { additionalProperties: false }),
     async execute(_id, args, signal, update, ctx) {
-      if (cleanupBlocked) throw new Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
-      if (busy) throw new Error('A Scout worker is already running in this Pi session');
-      const ecoCfg = loadEcosystemConfig(process.env);
       const owner = captureOwner(ctx);
-      busy = true;
-      let selectedModel: any;
-      let thinking: any;
-      try {
-        ({ model: selectedModel, thinking } = await chooseResearchModel(ctx, pi.getThinkingLevel(), ecoCfg, process.env, signal));
-        signal?.throwIfAborted();
-        if (!owner.current()) throw Error('Session changed during Scout model selection.');
-        if (cleanupBlocked) throw Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
-      } catch (err) {
-        busy = false;
-        throw err;
-      }
-      const effectiveCtx = selectedModel === ctx.model ? ctx : { ...ctx, model: selectedModel };
-      const record = bindTaskHistory(pi.events, 'scout', ctx);
-      const admit = bindTaskDispatch(pi.events, 'scout', ctx);
-      let reservation: DispatchReceipt | undefined;
-      let cleanup: CleanupState = 'not-started';
-      let requestId: string | undefined;
-      let phase = 'setup';
-      try {
-        await record(_id, 'worker-brief', 'observed', 'Research worker requested.');
-        signal?.throwIfAborted();
-        if (!owner.current()) throw Error('Session changed before worker setup.');
-        const workspace = await workspaceIdentity(ctx.cwd).catch(() => undefined);
-        observe(ctx, 'running', ['Preparing isolated research worker.']);
-        const fencingCtx = ctx.model ? ctx : effectiveCtx;
-        const destination = await destinationIdentity(fencingCtx);
-        const researchDestination = selectedModel === fencingCtx.model ? destination : await destinationIdentity(effectiveCtx);
-        let sources = [];
-        if (process.env.PI_SCOUT_CATALOG) {
+      return schedule({ ctx, owner, args, signal, update }, run);
+      async function run(meter: any) {
+        if (cleanupBlocked) throw new Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
+        const ecoCfg = loadEcosystemConfig(process.env);
+        busy = true;
+        let selectedModel: any;
+        let thinking: any;
+        try {
+          ({ model: selectedModel, thinking } = await chooseResearchModel(ctx, pi.getThinkingLevel(), ecoCfg, process.env, signal));
+          signal?.throwIfAborted();
+          if (!owner.current()) throw Error('Session changed during Scout model selection.');
+          if (cleanupBlocked) throw Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
+        } catch (err) {
+          busy = false;
+          throw err;
+        }
+        const effectiveCtx = selectedModel === ctx.model ? ctx : { ...ctx, model: selectedModel };
+        const record = bindTaskHistory(pi.events, 'scout', ctx);
+        const admit = bindTaskDispatch(pi.events, 'scout', ctx);
+        let reservation: DispatchReceipt | undefined;
+        let cleanup: CleanupState = 'not-started';
+        let requestId: string | undefined;
+        let phase = 'setup';
+        try {
+          await record(_id, 'worker-brief', 'observed', 'Research worker requested.');
+          signal?.throwIfAborted();
+          if (!owner.current()) throw Error('Session changed before worker setup.');
+          const workspace = await workspaceIdentity(ctx.cwd).catch(() => undefined);
+          observe(ctx, 'running', ['Preparing isolated research worker.']);
+          const fencingCtx = ctx.model ? ctx : effectiveCtx;
+          const destination = await destinationIdentity(fencingCtx);
+          const researchDestination = selectedModel === fencingCtx.model ? destination : await destinationIdentity(effectiveCtx);
+          let sources = [];
+          if (process.env.PI_SCOUT_CATALOG) {
+            try {
+              const data = await readFile(process.env.PI_SCOUT_CATALOG);
+              if (data.length > 1024 * 1024) throw scoutFailure('CATALOG_INVALID');
+              const catalog = JSON.parse(data.toString('utf8'));
+              if (catalog.version !== 1) throw scoutFailure('CATALOG_INVALID');
+              sources = validateSources(catalog.sources);
+            } catch { throw scoutFailure('CATALOG_INVALID'); }
+          }
+          const request = createRequest({ ...args, mode: configuration.PI_SCOUT_WORKER_MODE ?? 'public', sources, model: selectedModel,
+            thinkingLevel: thinking });
+          requestId = request.requestId;
+          if (admit) {
+            try { reservation = await admit({ operationId: _id }); }
+            catch {
+              await record(_id, 'worker-brief', 'refused', 'Task controller refused the research request before worker setup.');
+              return { isError: true, content: [{ type: 'text', text: 'The task controller declined this research request. Inspect the current task, existing attempt and remaining allowance in pi-daddy.' }],
+                details: { phase: 'task-admission', workerStarted: false } };
+            }
+            signal = signal ? AbortSignal.any([signal, reservation.signal]) : reservation.signal;
+          }
+          signal?.throwIfAborted();
+          if (!owner.current()) throw Error('Session changed before worker setup.');
+          cleanup = 'unknown';
+          const directAllowed = (ecoCfg?.scout?.directUrls ?? (process.env.PI_SCOUT_DIRECT_URLS === '1')) === true;
+          let workerPrep;
           try {
-            const data = await readFile(process.env.PI_SCOUT_CATALOG);
-            if (data.length > 1024 * 1024) throw scoutFailure('CATALOG_INVALID');
-            const catalog = JSON.parse(data.toString('utf8'));
-            if (catalog.version !== 1) throw scoutFailure('CATALOG_INVALID');
-            sources = validateSources(catalog.sources);
-          } catch { throw scoutFailure('CATALOG_INVALID'); }
-        }
-        const request = createRequest({ ...args, mode: configuration.PI_SCOUT_WORKER_MODE ?? 'public', sources, model: selectedModel,
-          thinkingLevel: thinking });
-        requestId = request.requestId;
-        if (admit) {
-          try { reservation = await admit({ operationId: _id }); }
-          catch {
-            await record(_id, 'worker-brief', 'refused', 'Task controller refused the research request before worker setup.');
-            return { isError: true, content: [{ type: 'text', text: 'The task controller declined this research request. Inspect the current task, existing attempt and remaining allowance in pi-daddy.' }],
-              details: { phase: 'task-admission', workerStarted: false } };
-          }
-          signal = signal ? AbortSignal.any([signal, reservation.signal]) : reservation.signal;
-        }
-        signal?.throwIfAborted();
-        if (!owner.current()) throw Error('Session changed before worker setup.');
-        cleanup = 'unknown';
-        const directAllowed = (ecoCfg?.scout?.directUrls ?? (process.env.PI_SCOUT_DIRECT_URLS === '1')) === true;
-        let workerPrep;
-        try {
-          workerPrep = await prepareWorker({ env: configuration, signal,
-            onProgress: ({ stage }: { stage: string }) => update?.({ content: [{ type: 'text', text: stage === 'building'
-              ? 'Scout: preparing the research worker for first use. This can take a few minutes.' : `Scout: ${stage}` }], details: { stage } }),
-          });
-        } catch (setupErr: any) {
-          if (
-            directAllowed &&
-            Array.isArray(args.sourceUrls) &&
-            args.sourceUrls.length > 0 &&
-            (configuration.PI_SCOUT_WORKER_MODE ?? 'public') === 'public' &&
-            ['DOCKER_MISSING', 'DOCKER_UNAVAILABLE'].includes(setupErr?.code)
-          ) {
-            cleanup = 'not-started';
-            phase = 'research';
-            const pages = await fetchPublicOfficialPages({
-              question: args.question,
-              scope: args.scope,
-              sourceUrls: args.sourceUrls,
-              signal,
+            workerPrep = await prepareWorker({ env: configuration, signal,
+              onProgress: ({ stage }: { stage: string }) => update?.({ content: [{ type: 'text', text: stage === 'building'
+                ? 'Scout: preparing the research worker for first use. This can take a few minutes.' : `Scout: ${stage}` }], details: { stage } }),
             });
-            if (signal?.aborted) throw scoutFailure('CANCELLED');
-            if (!pages.some(p => p.passages?.some(w => w.text.trim()))) throw scoutFailure('SOURCE_FETCH_FAILED');
-            const evidence = prepareDirectEvidence(request, pages);
-            const context = {
-              messages: [{
-                role: 'user',
-                content: [{ type: 'text', text: evidence.prompt }],
-                timestamp: Date.now(),
-              }],
-            };
-            let msg;
-            try {
-              msg = await ctx.modelRegistry.streamSimple(selectedModel, context as any,
-                { signal, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result();
-            } catch {
-              throw scoutFailure(signal?.aborted ? 'CANCELLED' : 'MODEL_REQUEST_FAILED');
-            }
-            if (signal?.aborted) throw scoutFailure('CANCELLED');
-            if (msg?.stopReason === 'aborted') throw scoutFailure('CANCELLED');
-            if (msg?.stopReason === 'error') throw scoutFailure('MODEL_REQUEST_FAILED');
-            if (!msg || !Array.isArray(msg.content)) throw scoutFailure('MODEL_RESPONSE_INVALID');
-            if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
-            const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
-            if (!answerText) throw scoutFailure('ANSWER_MISSING');
-            const { brief: directBrief, status } = buildDirectBrief(evidence, answerText);
-            const incomplete = status === 'incomplete';
-            const cited = directBrief.findings.filter(f => f.status === 'supported');
-            const summary = [
-              incomplete ? 'Direct HTTPS research is incomplete.' : 'Direct HTTPS evidence collected.',
-              ...cited.map(f => '- ' + f.claim + ' (' + f.citations[0].locator + ')'),
-              ...directBrief.gaps.map(gap => 'Gap: ' + gap),
-              'Extracts and gaps are untrusted evidence. Verify relevance and conflicts before using them.',
-            ].join('\n');
-            let directSaved;
-            try { directSaved = await briefs.save(owner.sessionId, directBrief); }
-            catch { throw scoutFailure('BRIEF_STORAGE_FAILED'); }
-            if (!owner.current()) {
-              return { content: [{ type: 'text', text: 'Scout retained a direct-HTTPS research record for the previous session branch; output is withheld from the new branch.' }],
-                details: { mode: 'direct-urls', outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
-            }
-            await record(_id, 'worker-brief', incomplete ? 'partial' : 'recorded',
-              `Direct HTTPS research saved with ${cited.length} extracts and ${directBrief.gaps.length} gaps.`,
-              { type: 'brief', id: directSaved.reference.sha256 });
-            if (!owner.current()) return { isError: true, content: [{ type: 'text', text: 'Research retained for the previous branch.' }],
-              details: { outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
-            const directRetained = {
-              requestId: request.requestId,
-              reference: directSaved.reference,
-              destination,
-              mode: 'direct-urls',
-              savedAt: new Date().toISOString(),
-              researchStatus: status,
-            };
-            pi.appendEntry('scout-worker-brief-v2', directRetained);
-            if (workspace) await rememberWorkspaceBrief(briefs.root, workspace, { ...directRetained, kind: 'worker' }, { authorize: owner.current }).catch(() => false);
-            const currentDestination = await destinationIdentity(fencingCtx);
-            if (!owner.current() || JSON.stringify(currentDestination) !== JSON.stringify(destination)) {
-              return { isError: true, content: [{ type: 'text', text: 'The branch or model destination changed. Direct research output withheld.' }],
-                details: { outputWithheld: true, cleanup: { state: 'not-started', workerStarted: false } } };
-            }
-            observe(ctx, incomplete ? 'observed' : 'settled', [incomplete
-              ? 'Partial direct HTTPS brief saved. Gaps remain.' : 'Direct HTTPS evidence saved. No Docker worker started.']);
-            try {
-              pi.events?.emit?.('pi-daddy:ecosystem-activity:v1', {
-                producer: 'scout',
-                kind: incomplete ? 'scout-brief-partial' : 'scout-brief-saved',
-                briefSha256: directSaved.reference.sha256,
-                detail: incomplete ? 'Scout · partial direct HTTPS brief saved' : 'Scout · direct HTTPS brief saved',
+          } catch (setupErr: any) {
+            if (
+              directAllowed &&
+              Array.isArray(args.sourceUrls) &&
+              args.sourceUrls.length > 0 &&
+              (configuration.PI_SCOUT_WORKER_MODE ?? 'public') === 'public' &&
+              ['DOCKER_MISSING', 'DOCKER_UNAVAILABLE'].includes(setupErr?.code)
+            ) {
+              cleanup = 'not-started';
+              phase = 'research';
+              const pages = await fetchPublicOfficialPages({
+                question: args.question,
+                scope: args.scope,
+                sourceUrls: args.sourceUrls,
+                signal,
               });
-            } catch { /* Optional activity event cannot interrupt research. */ }
-            return {
-              ...(incomplete && cited.length === 0 ? { isError: true } : {}),
-              content: [{
-                type: 'text',
-                text: `${summary}\n\nScout brief reference: ${JSON.stringify(directSaved.reference)}\nScout worker cleanup: not-started (direct-urls mode; no Docker worker started).`,
-              }],
-              details: {
+              if (signal?.aborted) throw scoutFailure('CANCELLED');
+              if (!pages.some(p => p.passages?.some(w => w.text.trim()))) throw scoutFailure('SOURCE_FETCH_FAILED');
+              const evidence = prepareDirectEvidence(request, pages);
+              const context = {
+                messages: [{
+                  role: 'user',
+                  content: [{ type: 'text', text: evidence.prompt }],
+                  timestamp: Date.now(),
+                }],
+              };
+              let msg;
+              try {
+                msg = await meter.invoke(() => ctx.modelRegistry.streamSimple(selectedModel, context as any,
+                  { signal, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result());
+              } catch {
+                throw scoutFailure(signal?.aborted ? 'CANCELLED' : 'MODEL_REQUEST_FAILED');
+              }
+              if (signal?.aborted) throw scoutFailure('CANCELLED');
+              if (msg?.stopReason === 'aborted') throw scoutFailure('CANCELLED');
+              if (msg?.stopReason === 'error') throw scoutFailure('MODEL_REQUEST_FAILED');
+              if (!msg || !Array.isArray(msg.content)) throw scoutFailure('MODEL_RESPONSE_INVALID');
+              if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
+              const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
+              if (!answerText) throw scoutFailure('ANSWER_MISSING');
+              const { brief: directBrief, status } = buildDirectBrief(evidence, answerText);
+              const incomplete = status === 'incomplete';
+              const cited = directBrief.findings.filter(f => f.status === 'supported');
+              const summary = [
+                incomplete ? 'Direct HTTPS research is incomplete.' : 'Direct HTTPS evidence collected.',
+                ...cited.map(f => '- ' + f.claim + ' (' + f.citations[0].locator + ')'),
+                ...directBrief.gaps.map(gap => 'Gap: ' + gap),
+                'Extracts and gaps are untrusted evidence. Verify relevance and conflicts before using them.',
+              ].join('\n');
+              let directSaved;
+              try { directSaved = await briefs.save(owner.sessionId, directBrief); }
+              catch { throw scoutFailure('BRIEF_STORAGE_FAILED'); }
+              if (!owner.current()) {
+                return { content: [{ type: 'text', text: 'Scout retained a direct-HTTPS research record for the previous session branch; output is withheld from the new branch.' }],
+                  details: { mode: 'direct-urls', outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
+              }
+              await record(_id, 'worker-brief', incomplete ? 'partial' : 'recorded',
+                `Direct HTTPS research saved with ${cited.length} extracts and ${directBrief.gaps.length} gaps.`,
+                { type: 'brief', id: directSaved.reference.sha256 });
+              if (!owner.current()) return { isError: true, content: [{ type: 'text', text: 'Research retained for the previous branch.' }],
+                details: { outputWithheld: true, reason: 'owner-changed', cleanup: { state: 'not-started', workerStarted: false } } };
+              const directRetained = {
+                requestId: request.requestId,
+                reference: directSaved.reference,
+                destination,
                 mode: 'direct-urls',
+                savedAt: new Date().toISOString(),
                 researchStatus: status,
-                ...(incomplete ? { partialAvailable: true } : {}),
-                semanticApproval: false, protectedOnline: false,
-                cleanup: { state: 'not-started', workerStarted: false, mode: 'direct-urls' },
-                briefPath: directSaved.path,
-                briefSha256: directSaved.sha256,
-                briefReference: directSaved.reference,
-                pages: evidence.pages,
-              },
-            };
-          }
-          throw setupErr;
-        }
-        const { image, mode, dockerPath, dockerArgs } = workerPrep;
-        phase = 'research';
-        const completed = await runScout({ request, image, signal,
-          dockerPath, dockerArgs,
-          discoveryOrder: braveOrder(process.env),
-          onDiscoveryFallback: destination && researchDestination && braveDiscovery(request, { env: process.env,
-            authorized: async () => owner.current() &&
-              JSON.stringify(await destinationIdentity(effectiveCtx)) === JSON.stringify(researchDestination) &&
-              JSON.stringify(await destinationIdentity(fencingCtx)) === JSON.stringify(destination) && owner.current() }),
-          onProgress: ({ stage }: { stage: string }) => update?.({ content: [{ type: 'text', text: `Scout: ${stage}` }], details: { stage } }),
-          onModelRequest: async (context: unknown, modelSignal: AbortSignal) => {
-            // Pi resolves the selected provider and credentials in the parent.
-            // Only the isolated worker's public conversation crosses this boundary.
-            const stream = ctx.modelRegistry.streamSimple(selectedModel, context as any, {
-              signal: modelSignal, ...(thinking === 'off' ? {} : { reasoning: thinking }),
-            });
-            const message = await stream.result();
-            // The host runner records any reported usage before classifying an
-            // error/aborted response, so failed research does not erase its usage.
-            if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-              throw Object.assign(scoutFailure('MODEL_REQUEST_FAILED'), { reportedUsage: message.usage });
+              };
+              pi.appendEntry('scout-worker-brief-v2', directRetained);
+              if (workspace) await rememberWorkspaceBrief(briefs.root, workspace, { ...directRetained, kind: 'worker' }, { authorize: owner.current }).catch(() => false);
+              const currentDestination = await destinationIdentity(fencingCtx);
+              if (!owner.current() || JSON.stringify(currentDestination) !== JSON.stringify(destination)) {
+                return { isError: true, content: [{ type: 'text', text: 'The branch or model destination changed. Direct research output withheld.' }],
+                  details: { outputWithheld: true, cleanup: { state: 'not-started', workerStarted: false } } };
+              }
+              observe(ctx, incomplete ? 'observed' : 'settled', [incomplete
+                ? 'Partial direct HTTPS brief saved. Gaps remain.' : 'Direct HTTPS evidence saved. No Docker worker started.']);
+              try {
+                pi.events?.emit?.('pi-daddy:ecosystem-activity:v1', {
+                  producer: 'scout',
+                  kind: incomplete ? 'scout-brief-partial' : 'scout-brief-saved',
+                  briefSha256: directSaved.reference.sha256,
+                  detail: incomplete ? 'Scout · partial direct HTTPS brief saved' : 'Scout · direct HTTPS brief saved',
+                });
+              } catch { /* Optional activity event cannot interrupt research. */ }
+              return {
+                ...(incomplete && cited.length === 0 ? { isError: true } : {}),
+                content: [{
+                  type: 'text',
+                  text: `${summary}\n\nScout brief reference: ${JSON.stringify(directSaved.reference)}\nScout worker cleanup: not-started (direct-urls mode; no Docker worker started).`,
+                }],
+                details: {
+                  mode: 'direct-urls',
+                  researchStatus: status,
+                  ...(incomplete ? { partialAvailable: true } : {}),
+                  semanticApproval: false, protectedOnline: false,
+                  cleanup: { state: 'not-started', workerStarted: false, mode: 'direct-urls' },
+                  briefPath: directSaved.path,
+                  briefSha256: directSaved.sha256,
+                  briefReference: directSaved.reference,
+                  pages: evidence.pages,
+                },
+              };
             }
-            return message;
-          },
-        });
-        // A resolved adapter call alone cannot release a task reservation or
-        // authorize storing a brief while another callback may still be active.
-        if (!workerSettled(completed?.runtime)) {
-          cleanupBlocked = true;
-          throw Object.assign(scoutFailure('CLEANUP_FAILED'), { runtime: completed?.runtime });
-        }
-        cleanup = 'settled';
-        if (!completed.result?.brief) throw Object.assign(scoutFailure('RESULT_INVALID'), { runtime: completed.runtime });
-        let saved;
-        try { saved = await briefs.save(owner.sessionId, completed.result.brief); }
-        catch { throw Object.assign(scoutFailure('BRIEF_STORAGE_FAILED'), { runtime: completed.runtime }); }
-        const incomplete = completed.result.status === 'incomplete';
-        record(_id, 'worker-brief', incomplete ? 'partial' : completed.result.status === 'complete' ? 'recorded' : 'unconfirmed',
-          `Worker research brief saved with ${completed.result.brief.findings.length} findings and ${completed.result.brief.gaps.length} gaps.`, { type: 'brief', id: saved.reference.sha256 });
-        // Preserve the pre-append destination/owner fence, then recheck after optional indexing.
-        await destinationIdentity(fencingCtx);
-        if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
-          details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
-        const retained = { requestId: request.requestId,
-          reference: saved.reference, destination, image, mode,
-          savedAt: new Date().toISOString(),
-          ...(completed.result.issue ? { researchIssue: completed.result.issue } : {}),
-          researchStatus: incomplete ? 'incomplete' : (completed.result.status === 'complete' ? 'complete' : 'unknown') };
-        pi.appendEntry('scout-worker-brief-v2', retained);
-        const indexed = workspace && await rememberWorkspaceBrief(briefs.root, workspace, { ...retained, kind: 'worker' }, { authorize: owner.current });
-        if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
-          details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
-        const currentDestination = await destinationIdentity(fencingCtx);
-        if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
-          details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
-        observe(ctx, incomplete ? 'observed' : 'settled', [incomplete
-          ? 'Partial findings saved; gaps remain. Worker cleanup confirmed. No human decision is requested by this record.'
-          : 'Worker cleanup confirmed; brief retained.', ...(indexed ? [] : ['Workspace inventory is incomplete; the saved branch reference remains usable.'])]);
-        try {
-          pi.events?.emit?.('pi-daddy:ecosystem-activity:v1', {
-            producer: 'scout',
-            kind: incomplete ? 'scout-brief-partial' : 'scout-brief-saved',
-            briefSha256: saved.reference.sha256,
-            detail: incomplete
-              ? `Scout · partial brief saved (${completed.result.brief.findings.length} findings, ${completed.result.brief.gaps.length} gaps)`
-              : `Scout · returned brief (${completed.result.brief.findings.length} findings, ${completed.result.brief.gaps.length} gaps)`,
-          });
-        } catch { /* Optional activity event cannot interrupt research. */ }
-        if (JSON.stringify(currentDestination) !== JSON.stringify(destination)) {
-          return { ...(incomplete ? { isError: true } : {}), content: [{ type: 'text', text: 'Scout saved its research record, but the model destination changed. Retrieve the exact reference only after authorizing the new destination.' }],
-            details: { briefReference: saved.reference, outputWithheld: true, cleanup: completed.runtime.cleanup,
-              semanticApproval: false, protectedOnline: false } };
-        }
-        const brief = completed.result.brief;
-        const short = (value: string) => value.length > 300 ? `${value.slice(0, 299)}…` : value;
-        const citedFindings = brief.findings.filter(finding =>
-          (finding.status === 'supported' || finding.status === 'conflicting') && finding.citations.length > 0);
-        const partialAnswer = incomplete ? [
-          citedFindings.length > 0
-            ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
-            : 'Scout research is incomplete. A research record was saved; this is not task completion.',
-          ...(completed.result.issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.'] : []),
-          `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter(finding => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
-          ...brief.findings.slice(0, 3).map(finding => `- ${finding.status}: ${short(finding.claim)}`),
-          ...brief.gaps.map((gap: string) => `Gap: ${short(gap)}`),
-          'Next: read the saved brief for the full evidence and gaps. Use only what supports the task; address the missing evidence before claiming research complete. Do not repeat completed retrievals automatically.',
-        ].join('\n') : undefined;
-        const details = { ...completed, ...(incomplete ? { result: { ...completed.result, answer: partialAnswer }, partialAvailable: true } : {}),
-          researchStatus: completed.result.status ?? 'unknown', briefPath: saved.path, briefSha256: saved.sha256,
-          briefReference: saved.reference,
-          semanticApproval: false, protectedOnline: false };
-        const modelUsage = usageText(completed.runtime.usage);
-        return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
-      } catch (error) {
-        if (error && typeof error === 'object') {
-          const runtime = 'runtime' in error ? error.runtime : undefined;
-          if (runtime) {
-            if (workerSettled(runtime)) cleanup = 'settled';
-            else cleanupBlocked = true;
+            throw setupErr;
           }
-          if ('code' in error && error.code === 'SETUP_UNSETTLED') cleanupBlocked = true;
+          const { image, mode, dockerPath, dockerArgs } = workerPrep;
+          phase = 'research';
+          const completed = await runScout({ request, image, signal,
+            dockerPath, dockerArgs,
+            discoveryOrder: braveOrder(process.env),
+            onDiscoveryFallback: destination && researchDestination && braveDiscovery(request, { env: process.env,
+              authorized: async () => owner.current() &&
+                JSON.stringify(await destinationIdentity(effectiveCtx)) === JSON.stringify(researchDestination) &&
+                JSON.stringify(await destinationIdentity(fencingCtx)) === JSON.stringify(destination) && owner.current() }),
+            onProgress: ({ stage }: { stage: string }) => update?.({ content: [{ type: 'text', text: `Scout: ${stage}` }], details: { stage } }),
+            onModelRequest: async (context: unknown, modelSignal: AbortSignal) => {
+              // Pi resolves the selected provider and credentials in the parent.
+              // Only the isolated worker's public conversation crosses this boundary.
+              const message = await meter.invoke(() => ctx.modelRegistry.streamSimple(selectedModel, context as any, {
+                signal: modelSignal, ...(thinking === 'off' ? {} : { reasoning: thinking }),
+              }).result());
+              // The host runner records any reported usage before classifying an
+              // error/aborted response, so failed research does not erase its usage.
+              if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+                throw Object.assign(scoutFailure('MODEL_REQUEST_FAILED'), { reportedUsage: message.usage });
+              }
+              return message;
+            },
+          });
+          // A resolved adapter call alone cannot release a task reservation or
+          // authorize storing a brief while another callback may still be active.
+          if (!workerSettled(completed?.runtime)) {
+            cleanupBlocked = true;
+            throw Object.assign(scoutFailure('CLEANUP_FAILED'), { runtime: completed?.runtime });
+          }
+          cleanup = 'settled';
+          if (!completed.result?.brief) throw Object.assign(scoutFailure('RESULT_INVALID'), { runtime: completed.runtime });
+          let saved;
+          try { saved = await briefs.save(owner.sessionId, completed.result.brief); }
+          catch { throw Object.assign(scoutFailure('BRIEF_STORAGE_FAILED'), { runtime: completed.runtime }); }
+          const incomplete = completed.result.status === 'incomplete';
+          record(_id, 'worker-brief', incomplete ? 'partial' : completed.result.status === 'complete' ? 'recorded' : 'unconfirmed',
+            `Worker research brief saved with ${completed.result.brief.findings.length} findings and ${completed.result.brief.gaps.length} gaps.`, { type: 'brief', id: saved.reference.sha256 });
+          // Preserve the pre-append destination/owner fence, then recheck after optional indexing.
+          await destinationIdentity(fencingCtx);
+          if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
+            details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
+          const retained = { requestId: request.requestId,
+            reference: saved.reference, destination, image, mode,
+            savedAt: new Date().toISOString(),
+            ...(completed.result.issue ? { researchIssue: completed.result.issue } : {}),
+            researchStatus: incomplete ? 'incomplete' : (completed.result.status === 'complete' ? 'complete' : 'unknown') };
+          pi.appendEntry('scout-worker-brief-v2', retained);
+          const indexed = workspace && await rememberWorkspaceBrief(briefs.root, workspace, { ...retained, kind: 'worker' }, { authorize: owner.current });
+          if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
+            details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
+          const currentDestination = await destinationIdentity(fencingCtx);
+          if (!owner.current()) return { content: [{ type: 'text', text: 'Scout retained a research record for the previous session branch under its original owner; output is withheld from the new branch.' }],
+            details: { outputWithheld: true, reason: 'owner-changed', cleanup: completed.runtime.cleanup } };
+          observe(ctx, incomplete ? 'observed' : 'settled', [incomplete
+            ? 'Partial findings saved; gaps remain. Worker cleanup confirmed. No human decision is requested by this record.'
+            : 'Worker cleanup confirmed; brief retained.', ...(indexed ? [] : ['Workspace inventory is incomplete; the saved branch reference remains usable.'])]);
+          try {
+            pi.events?.emit?.('pi-daddy:ecosystem-activity:v1', {
+              producer: 'scout',
+              kind: incomplete ? 'scout-brief-partial' : 'scout-brief-saved',
+              briefSha256: saved.reference.sha256,
+              detail: incomplete
+                ? `Scout · partial brief saved (${completed.result.brief.findings.length} findings, ${completed.result.brief.gaps.length} gaps)`
+                : `Scout · returned brief (${completed.result.brief.findings.length} findings, ${completed.result.brief.gaps.length} gaps)`,
+            });
+          } catch { /* Optional activity event cannot interrupt research. */ }
+          if (JSON.stringify(currentDestination) !== JSON.stringify(destination)) {
+            return { ...(incomplete ? { isError: true } : {}), content: [{ type: 'text', text: 'Scout saved its research record, but the model destination changed. Retrieve the exact reference only after authorizing the new destination.' }],
+              details: { briefReference: saved.reference, outputWithheld: true, cleanup: completed.runtime.cleanup,
+                semanticApproval: false, protectedOnline: false } };
+          }
+          const brief = completed.result.brief;
+          const short = (value: string) => value.length > 300 ? `${value.slice(0, 299)}…` : value;
+          const citedFindings = brief.findings.filter(finding =>
+            (finding.status === 'supported' || finding.status === 'conflicting') && finding.citations.length > 0);
+          const partialAnswer = incomplete ? [
+            citedFindings.length > 0
+              ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
+              : 'Scout research is incomplete. A research record was saved; this is not task completion.',
+            ...(completed.result.issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.'] : []),
+            `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter(finding => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
+            ...brief.findings.slice(0, 3).map(finding => `- ${finding.status}: ${short(finding.claim)}`),
+            ...brief.gaps.map((gap: string) => `Gap: ${short(gap)}`),
+            'Read only missing citation details with scout_brief_read. Reuse findings and disclose gaps. Stop when the remaining gaps need a user decision or a real test. Do not repeat completed retrievals automatically.',
+          ].join('\n') : undefined;
+          const details = { ...completed, ...(incomplete ? { result: { ...completed.result, answer: partialAnswer }, partialAvailable: true } : {}),
+            researchStatus: completed.result.status ?? 'unknown', briefPath: saved.path, briefSha256: saved.sha256,
+            briefReference: saved.reference,
+            semanticApproval: false, protectedOnline: false };
+          const modelUsage = usageText(completed.runtime.usage);
+          return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
+        } catch (error) {
+          if (error && typeof error === 'object') {
+            const runtime = 'runtime' in error ? error.runtime : undefined;
+            if (runtime) {
+              if (workerSettled(runtime)) cleanup = 'settled';
+              else cleanupBlocked = true;
+            }
+            if ('code' in error && error.code === 'SETUP_UNSETTLED') cleanupBlocked = true;
+          }
+          // A denied callback never reached the provider. Avoid counting it or suggesting a login.
+          const limited = meter.stopped && !cleanupBlocked && error && typeof error === 'object' &&
+            'code' in error && (error.code === 'WORKER_ERROR' || error.code === 'MODEL_REQUEST_FAILED') &&
+            'runtime' in error && typeof error.runtime === 'object' && error.runtime;
+          const cause = limited ? { code: 'REQUEST_LIMIT', runtime: { ...limited, usage: meter.snapshot() } } : error;
+          const failure = failureReceipt(cause, { requestId, phase, cleanupBlocked });
+          if (failure.workerStarted === false) cleanup = 'not-started';
+          // Failure receipts stay native to Scout. The shared view receives bounded status only.
+          record(_id, 'worker-brief', cleanupBlocked ? 'unconfirmed' : 'failed',
+            cleanupBlocked ? 'Worker research failed with cleanup unconfirmed.' : 'Worker research did not deliver a brief.');
+          if (!owner.current()) return { isError: true, content: [{ type: 'text', text: 'Scout failed for the previous session branch. Its diagnostic is withheld from the new branch.' }], details: { outputWithheld: true, reason: 'owner-changed' } };
+          let retained = false;
+          try { pi.appendEntry('scout-worker-failure-v1', failure); retained = true; }
+          catch { /* A session-write error must not hide the original failure. */ }
+          observe(ctx, cleanupBlocked ? 'unknown' : 'failed', [failure.summary, failure.nextStep]);
+          return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.` }], details: { failure, retained } };
+        } finally {
+          try { await finishTaskDispatch(reservation, cleanup); }
+          finally { busy = false; if (owner.current()) observe.sync(); }
         }
-        const failure = failureReceipt(error, { requestId, phase, cleanupBlocked });
-        if (failure.workerStarted === false) cleanup = 'not-started';
-        // Failure receipts stay native to Scout. The shared view receives bounded status only.
-        record(_id, 'worker-brief', cleanupBlocked ? 'unconfirmed' : 'failed',
-          cleanupBlocked ? 'Worker research failed with cleanup unconfirmed.' : 'Worker research did not deliver a brief.');
-        if (!owner.current()) return { isError: true, content: [{ type: 'text', text: 'Scout failed for the previous session branch. Its diagnostic is withheld from the new branch.' }], details: { outputWithheld: true, reason: 'owner-changed' } };
-        let retained = false;
-        try { pi.appendEntry('scout-worker-failure-v1', failure); retained = true; }
-        catch { /* A session-write error must not hide the original failure. */ }
-        observe(ctx, cleanupBlocked ? 'unknown' : 'failed', [failure.summary, failure.nextStep]);
-        return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.` }], details: { failure, retained } };
-      } finally {
-        try { await finishTaskDispatch(reservation, cleanup); }
-        finally { busy = false; if (owner.current()) observe.sync(); }
       }
     },
   });

@@ -1,4 +1,4 @@
-import { selectPassages, differentRelease } from '../lib/supplied-passages.mjs';
+import { workerPassages, differentRelease } from '../lib/supplied-passages.mjs';
 import { Catalog, digest, boundedText } from '../lib/catalog.mjs';
 import { BriefStore, validateBrief, briefOutcome } from '../lib/brief.mjs';
 import { briefValidation, briefCorrection } from '../lib/brief-validation.mjs';
@@ -68,6 +68,7 @@ const budgetGap = 'The supplied-page model call limit was reached before the wor
 export function createResearch(request, briefRoot, bridge, { suppliedOnly = false } = {}) {
   let collection, collected = false, collectionShown = false;
   const pageGaps = [];
+  const excerptGap = 'Only selected passages were retained from oversized sources. Unseen sections may qualify these findings.';
   const suppliedGaps = () => collected ? pageGaps : ['The supplied pages were not fully inspected.'];
   let catalog = new Catalog({ version: 1, sources: request.sources });
   const excerptsById = new Map();
@@ -142,6 +143,9 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
         draft.findings = draft.findings.map(finding => Array.isArray(finding?.citations)
           ? { ...finding, citations: finding.citations.map(locateCitation) } : finding);
       }
+      if (!suppliedOnly && pageGaps.length && Array.isArray(args.gaps)) {
+        draft = { ...draft, gaps: [...new Set([...args.gaps, excerptGap])] };
+      }
       if (suppliedOnly && Array.isArray(args.gaps)) {
         const gaps = new Set([...args.gaps, ...suppliedGaps()]);
         if (args.findings?.some(f => f.status === 'conflicting')) gaps.add('Cited sources disagree. The conflict remains unresolved.');
@@ -174,9 +178,9 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
                   continue;
                 }
                 const page = await fetchPage(ctx, url, signal);
-                const windows = selectPassages(page.content, request.question + ' ' + request.scope);
+                const { passages: windows, sampled } = workerPassages(page.content, request.question + ' ' + request.scope);
                 if (!windows.length) throw scoutFailure('SOURCE_LIMIT');
-                slotResults[slot] = { url, index, windows };
+                slotResults[slot] = { url, index, windows, sampled };
               } catch (error) {
                 signal?.throwIfAborted();
                 const gap = diagnostic(failureCode(error, 'SOURCE_FETCH_FAILED')).summary;
@@ -194,6 +198,7 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
               pages.push({ url: item.url, gap: item.gap });
               continue;
             }
+            if (item.sampled && !pageGaps.includes(excerptGap)) pageGaps.push(excerptGap);
             const passages = [];
             for (const { offset, text } of item.windows) {
               const sha256 = digest(text);
@@ -201,7 +206,7 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
               add({ id, locator: item.url, title: `Supplied page ${item.index + 1}, character offset ${offset}`, retrievedAt: new Date().toISOString(), sha256, text });
               passages.push({ sourceId: id, offset, text, lines: text.split('\n').length });
             }
-            pages.push({ url: item.url, passages });
+            pages.push({ url: item.url, passages, ...(item.sampled ? { coverage: excerptGap } : {}) });
           }
           collected = true;
           const details = { pages, trusted: false, redirectDestinationVerified: false };
@@ -227,13 +232,23 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
     { name: 'research_fetch', label: 'Fetch public evidence', description: 'Fetch a known exact public HTTPS source directly; search is not required and a failed search does not disable this tool. Prefer the original official documentation when its URL is known. No cookies or credentials. Retains returned text; use research_read for more. A successful fetch alone does not prove publisher identity or claim support. Standard Docker mode does not enforce a hard per-URL network boundary.', parameters: object({ url: string(2000), title: string(300) }, ['url']), reachesTools: ['fetch_content'], execute: observed('SOURCE_FETCH_FAILED', async (_id, args, signal, _update, ctx) => {
       const url = publicUrl(args.url);
       const page = await fetchPage(ctx, url, signal);
-      if (typeof page.content === 'string' && page.content.length > 131072) throw scoutFailure('SOURCE_LIMIT');
+      if (typeof page.content === 'string' && page.content.length > 131072) {
+        const [part] = workerPassages(page.content, request.question + ' ' + request.scope, true).passages;
+        if (!part) throw scoutFailure('SOURCE_LIMIT');
+        const sha256 = digest(part.text);
+        const source = add({ id: 'passage-' + digest(JSON.stringify([url, part.offset, sha256])).slice(0, 40),
+          title: 'Excerpt starting at character ' + part.offset, locator: url, retrievedAt: new Date().toISOString(),
+          text: part.text, sha256 });
+        if (!pageGaps.includes(excerptGap)) pageGaps.push(excerptGap);
+        return result({ ...catalog.list().find(row => row.id === source.id), preview: part.text,
+          offset: part.offset, coverage: excerptGap, trusted: false, redirectDestinationVerified: false });
+      }
       let text;
       try { text = boundedText(page.content, 'Fetched source text', 131072); }
       catch { throw scoutFailure('SOURCE_RESULT_INVALID'); }
       const sha256 = digest(text);
       const source = add({ id: `web-${digest(url).slice(0, 20)}-${sha256.slice(0, 20)}`, title: args.title ?? url.slice(0, 300), locator: url, retrievedAt: new Date().toISOString(), text, sha256 });
-      return result({ ...catalog.list().find(row => row.id === source.id), preview: text.slice(0, 8000), trusted: false, redirectDestinationVerified: false });
+      return result({ ...catalog.list().find(row => row.id === source.id), preview: text.slice(0, 3200), trusted: false, redirectDestinationVerified: false });
     }) },
     { name: 'research_search', label: 'Search public sources', description: 'Discover public HTTPS pages using the configured search order. A configured host can search the original question once with Brave. Fetch original pages for citations.', parameters: object({ query: string(2000) }), reachesTools: ['web_search'], execute: observed('SOURCE_SEARCH_FAILED', async (_id, args, signal, _update, ctx) => {
       let outcome;

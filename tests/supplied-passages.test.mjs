@@ -143,3 +143,23 @@ test('excerpt handles expand to original snapshot citations and reject invented 
   assert.equal(cite.sha256, research.sources()[0].sha256);
   assert.ok(original.split('\n')[cite.start - 1].includes(cite.quote));
 });
+
+test('oversized supplied page: bounded excerpts retain exact late text, review scope remains partial', async t => {
+  const {invoke,brief,finish}=await fixture(t,[good]);
+  const quote='Checkpoint retention uses the smallest active lease.';
+  const body='Introduction and navigation\n'.repeat(92000)+quote;
+  let reads=0;
+  const fetched=await invoke('research_supplied',{},async()=>{reads++;return response(good,body);});
+  assert.equal(reads,1);
+  const {passages, coverage}=fetched.details.pages[0];
+  assert.match(coverage,/oversized/);
+  assert.ok(passages.length<=4);
+  const hit=passages.find(p=>p.text.includes(quote));
+  assert.ok(hit.offset>2*1024*1024);
+  assert.equal(body.slice(hit.offset,hit.offset+hit.text.length),hit.text);
+  await invoke('research_brief',brief([finding(hit,quote)]));
+  const checked=await finish(false);
+  assert.equal(checked.status,'incomplete');
+  assert.match(checked.brief.gaps.join(' '),/oversized/);
+  assert.equal(checked.brief.findings[0].citations[0].quote,quote);
+});
