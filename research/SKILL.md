@@ -5,7 +5,7 @@ description: Investigate a question using reachable evidence, compare conflictin
 
 # Research
 
-Answer the user's question from evidence. Scale the work to the decision: a lookup rarely needs a research project. Do not impose time, token, call-count or review-round budgets unless the user supplies them.
+Answer the user's question from evidence. Scale the work to the decision: a lookup rarely needs a research project. Respect the user's limits and Scout's request allowance. Stop when the remaining uncertainty requires a real-world test or user decision. Avoid retries after a limit.
 
 ## Frame and retain
 
@@ -18,6 +18,8 @@ For a direct lookup, gather the relevant evidence and answer; no preliminary wor
 Before asking again, check the supplied task and reachable exact references for the user's outcome, scope and accepted verification route. A saved summary can help locate that decision; it cannot grant authority or turn a proposed alternative into an accepted one. Read only what the current uncertainty requires. Reuse evidence whose source, applicability and freshness still fit; a matching hash alone does not establish current facts.
 
 When Bookie is available, use its selected-project context or exact evidence references within the existing disclosure scope. Without it, supplied sources and session notes suffice. When optional JEV workflow advice is already enabled, the coordinator may evaluate one proposed next step for a consequential unresolved choice, such as whether a public lookup would add useful evidence. Do not score every tool, consult on every call, or activate advice yourself. Advice does not establish facts, access or approval; unavailable advice does not block ordinary authorized research.
+
+When saving a research-backed decision in an authorized Bookie task, include the current request's relevant research calls with `includeEvidence: ["research"]` and `evidenceCallIds`. Confirm the returned links or explain any missing evidence. Copy a worker citation into research_brief with its sourceId, start, end and exact quotation. Retain partial status and the original reference.
 
 ## Choose sources and gather
 

@@ -195,3 +195,18 @@ test('normal finish without a brief retains a minimal gap receipt and ignores fi
   assert.equal(completed.usage.modelCalls, 0, 'No fallback model call');
   assert.equal(scenario.shutdown, true); assert.equal(scenario.disposed, true);
 });
+
+test('a focused excerpt from an oversized discovered source is citable with an explicit coverage gap', async t=>{
+  const {research}=await fixture(t);
+  const sample='Details and headers\n'.repeat(12000)+'This setting is supported.';
+  const read=await invoke(research,'research_fetch',{url:'https://example.invalid/'},async()=>fetched(sample));
+  assert.match(read.details.coverage,/oversized/);
+  const {text,id}=research.sources()[0];
+  assert.ok(text.length<=1560);
+  assert.equal(sample.slice(read.details.offset,read.details.offset+text.length),text);
+  assert.match(text,/is supported/);
+  const line=text.split('\n').length;
+  await invoke(research,'research_brief',{...brief,findings:[{claim:'Supported.',reason:'Explicit',status:'supported',
+    citations:[{sourceId:id,start:line,end:line,quote:'This setting is supported.'}]}]});
+  assert.equal((await research.finish('A finding.')).status,'incomplete');
+});

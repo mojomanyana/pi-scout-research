@@ -8,6 +8,8 @@ allowed-tools: scout_research
 
 Answer the public research question through `scout_research`, called from this Pi session. Supply a concise question and scope, including relevant products, versions, platform and date. When exact official documentation URLs are already known, supply them in optional `sourceUrls` so the worker can fetch them directly without first searching. This field accepts up to six unique public HTTPS URLs without credentials or fragments, in public mode only. Preserve the requested decision boundary. The worker owns gathering, source comparison and brief persistence; do not duplicate its research loop.
 
+Run one search at a time. Group related pages in a single call. Reuse the existing result if it answers the question. A limit is a stop for this user request. Report the decision that is still open. Avoid more searches when a benchmark, a device test or the user's choice is the next step.
+
 Keep the question tied to the unresolved evidence gap and accepted scope. If the available evidence already answers it, give that answer with its limitations instead of launching another worker. Private Bookie retrieval and optional JEV advice are not part of this narrow skill; it declares only `scout_research`. Never use broader tools merely to follow an optional integration.
 
 Send only the public facts necessary to frame the question. Do not forward repository contents, private paths, credentials or this session's conversation. If private context is necessary, explain the missing public formulation instead of sending it.

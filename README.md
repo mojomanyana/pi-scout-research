@@ -38,7 +38,7 @@ A complete record still requires review for relevance, currency and conflicting 
 
 Choose your normal Pi model. Ask, for example: “Use Scout to compare the current Node.js support policies for these two public libraries. Give me the relevant sources and uncertainty.” No special skill sequence is required. Scout captures the parent's selected model and thinking level at dispatch. Each model turn uses Pi's native provider/authentication support in the parent and consumes its normal usage allowance. Credentials stay outside the container.
 
-The tool accepts `question`, `scope` and optional `sourceUrls`. Send public material only. If you already know the relevant official documentation pages, provide up to six unique HTTPS URLs (each at most 2,000 characters after URL encoding, without credentials, spaces, control characters or fragments). With supplied URLs, the current worker limits research to those pages and the supplied catalog. It reads each applicable URL once, selects exact passages from up to 2 MiB of returned text per page, and shares a six-model-call budget across the request. Citation line numbers are local to the retained passage. The saved brief records unread pages and explicit release mismatches. For open-ended discovery, omit the URL list. A supplied URL does not verify publisher identity. Offline mode does not accept public source URLs or fetch them.
+The tool accepts `question`, `scope` and optional `sourceUrls`. Send public material only. If you already know the relevant official documentation pages, provide up to six unique HTTPS URLs (each at most 2,000 characters after URL encoding, without credentials, spaces, control characters or fragments). With supplied URLs, the current worker limits research to those pages and the supplied catalog. It reads each applicable URL once and selects exact passages. For decoded text over 2 MiB the worker samples up to 16 regions, including both ends, and reports limited coverage. A supplied-URL search allows up to six model calls within the shared request allowance. Citation line numbers are local to the retained passage. The saved brief records unread pages and explicit release mismatches. For open-ended discovery, omit the URL list. A supplied URL does not verify publisher identity. Offline mode does not accept public source URLs or fetch them.
 
 Scout saves a private brief under `~/.pi-scout-research/briefs/` and returns its saved path, exact reference and cleanup confirmation. A returned result may be complete or incomplete: a saved partial brief with a citation-checked supported or conflicting finding returns normally, lists its gaps, and retains its incomplete status. An incomplete brief without such findings still signals a tool error. `PI_SCOUT_BRIEFS` can select another operator-owned root. Current-branch references are restored into Pi context after reload or compaction; brief bodies are retrieved only when needed. Notes from abandoned branches are not selected. Briefs are evidence, not approval or training labels.
 
@@ -84,6 +84,24 @@ conditions and evidence gates; explain a proposed narrower next step rather than
 silently overriding a gate.
 
 Scout reports cleanup for workers it starts. Daddy manages delegation and cleanup for the roles that receive a result. The coordinating role owns the product decision.
+
+## Controlling research per request
+
+Scout runs one search at a time. Up to 16 more can wait in order. Cancellation, a changed session or a changed active question can cancel queued work. Once Scout has saved evidence, repeating the exact question, scope and ordered URL list in the same request directs Pi back to the earlier brief.
+
+Each loaded Scout extension shares these defaults across searches for the latest user message on the active branch.
+
+| Setting | Default | Counts |
+| --- | ---: | --- |
+| `PI_SCOUT_MAX_SEARCHES` | 4 | Admitted attempts, including unsuccessful setups |
+| `PI_SCOUT_MAX_CALLS` | 12 | Scout model requests started by the host |
+| `PI_SCOUT_MAX_TOKENS` | 120000 | Reported Scout tokens, including cache reads and writes |
+
+Set whole numbers in Pi's environment before starting. Zero disables new research. Counters are in memory and reset on a new user message or reload. An SDK call without a user message gets its own allowance. Checks happen before each search and provider call. A final response can cross the token threshold, and missing usage cannot count toward it. These limits apply only to Scout. They do not cap the whole session's bill.
+
+When a limit stops research, report what is known and what still needs checking. Pi Daddy 2.1 or later can show Scout's measured calls, reported tokens, partial results and limits in request health. Prices depend on provider data.
+
+`research_brief` can reuse a checked quote or a verbatim part of it with the same source ID and line range from the last 24 eligible worker briefs on this branch. Scout checks the destination, saved digest and source metadata. Partial evidence stays partial. Keep the original brief references with your handoff.
 
 ## Modes and limits
 

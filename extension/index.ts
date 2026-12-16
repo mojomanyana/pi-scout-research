@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebProfile } from '../lib/web-profile.mjs';
 import { Catalog } from '../lib/catalog.mjs';
-import { BriefStore, validateBrief, briefOutcome } from '../lib/brief.mjs';
+import { consolidate } from './worker-citations.mjs';
+import { BriefStore, briefOutcome } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { placeReferenceNotice } from '../lib/notice-placement.mjs';
 import { activate, branchUsesScout, readsScoutSkill, researchRequested, scoutToolsFor } from '../lib/tool-activation.mjs';
@@ -181,7 +182,7 @@ export default function research(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'research_brief', label: 'Save research brief',
     exposure: 'deferred' as const,
-    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets. Up to 20 findings with 4 citations each; quotes at most 25 words from at most 80 lines. Errors name the field to fix.',
+    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Copy a worker citation with the original sourceId, start, end and exact quote. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets. Up to 20 findings with 4 citations each; quotes at most 25 words from at most 80 lines. Errors name the field to fix.',
     parameters: Type.Object({
       question: plain(), scope: plain(), questions: Type.Array(plain()), doneWhen: plain(),
       findings: Type.Array(Type.Object({ claim: plain(), status: findingStatus, reason: plain(), citations: Type.Array(citation) })),
@@ -192,7 +193,9 @@ export default function research(pi: ExtensionAPI) {
       const record = bindTaskHistory(pi.events, 'scout', ctx);
       const workspace = await workspaceIdentity(ctx.cwd).catch(() => undefined);
       const destination = await destinationIdentity(ctx);
-      const brief = validateBrief(args, await catalog(ctx), { exactFields: true });
+      const { brief, evidence } = await consolidate({ input: args, catalog: await catalog(ctx), root: store.root,
+        ctx, destination, current: () => owner.current() && !_signal?.aborted });
+      const linked = evidence.length ? { workerEvidence: evidence } : {};
       await record(_id, 'local-brief', 'observed', 'Research brief save requested.');
       let saved: Awaited<ReturnType<typeof store.save>>;
       try {
@@ -203,7 +206,7 @@ export default function research(pi: ExtensionAPI) {
         await record(_id, 'local-brief', _signal?.aborted ? 'cancelled' : 'unconfirmed', 'Research brief retention unconfirmed.');
         throw error;
       }
-      const retained = { reference: saved.reference, destination, savedAt: new Date().toISOString(), researchStatus: briefOutcome(brief) };
+      const retained = { ...linked, reference: saved.reference, destination, savedAt: new Date().toISOString(), researchStatus: briefOutcome(brief) };
       record(_id, 'local-brief', retained.researchStatus === 'incomplete' ? 'partial' : 'recorded',
         `Local research brief saved with ${brief.findings.length} findings and ${brief.gaps.length} gaps.`, { type: 'brief', id: saved.reference.sha256 });
       if (!owner.current()) return result({ saved: true, outputWithheld: true, reason: 'owner-changed' });
@@ -211,7 +214,8 @@ export default function research(pi: ExtensionAPI) {
       const indexed = workspace && await rememberWorkspaceBrief(store.root, workspace, { ...retained, kind: 'local' }, { authorize: owner.current });
       if (!owner.current()) return result({ saved: true, outputWithheld: true, reason: 'owner-changed' });
       observe(ctx, 'settled', ['Brief saved locally; sources may require freshness checks.', ...(indexed ? [] : ['Workspace inventory is incomplete; the saved branch reference remains usable.'])]);
-      return result({ saved: true, reference: saved.reference, semanticApproval: false });
+      return result({ saved: true, reference: saved.reference, researchStatus: retained.researchStatus,
+        ...linked, semanticApproval: false });
     },
   });
   pi.on('tool_call', async event => {
