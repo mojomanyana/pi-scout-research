@@ -56,10 +56,11 @@ is selected. The legacy Daddy renderer remains independently exercised through
 `SCOUT_DADDY_ROOT`.
 
 The reference-notice placement controls use synthetic Pi context messages and the
-natively loaded context handlers. They check that the notice keeps one position
-while later requests grow, stays after all tool results of the turn that saved the
-brief, and otherwise leads the context after summaries. They send no provider
-request and do not measure prompt-cache reads or cost.
+natively loaded context handlers. An exact reference already visible in a tool
+result keeps a short evidence warning with that result across later saves.
+The tests compare the entire earlier message sequence. Missing and withheld
+references still use a separate notice after the tool results or after leading
+summaries. The checks run offline and do not measure provider cache hits or cost.
 
 The tool-activation and brief-schema controls start a real Pi session from the selected SDK with
 Scout's three extensions and a scripted local provider. They check that an ordinary coding turn
