@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 - 2026-12-17
+
+- Keep evidence warnings with results that already contain the exact saved reference. Saving a new brief now leaves those earlier messages in place, which helps prompt reuse. Missing or withheld references still receive a separate reminder.
+
 ## 1.5.0 - 2026-12-17
 
 - Queue concurrent searches, skip exact repeats after saving a brief and share a per-request allowance of four searches, twelve model calls and 120,000 reported tokens. The last response may cross the token threshold. See the README for overrides.

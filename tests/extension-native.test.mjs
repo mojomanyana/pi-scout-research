@@ -306,12 +306,13 @@ test('native-loaded extension captures model, forwards only worker context, save
   assert.equal(restored.messages[0].content.includes('Public fixture question'), false);
   assert.ok(restored.messages[0].content.includes(result.details.briefSha256));
   assert.equal(restored.messages[0].display, false);
-  // With the tool result this extension actually returned, the notice follows it on every later request.
+  // A visible reference carries a warning without an extra user message.
   const turn = [{ role: 'user', content: 'Research' }, { role: 'toolResult', toolCallId: 'one', toolName: 'scout_research', ...result }];
   for (const later of [[], [{ role: 'assistant', content: [] }, { role: 'user', content: 'Continue' }]]) {
     const placed = await hook({ type: 'context', messages: [...turn, ...later] }, ctx);
-    assert.deepEqual(placed.messages.map(message => message.customType ?? message.role), ['user', 'toolResult', 'scout-worker-context', ...later.map(message => message.role)]);
-    assert.equal(placed.messages[2].content, restored.messages[0].content);
+    assert.deepEqual(placed.messages.map(message => message.customType ?? message.role), ['user', 'toolResult', ...later.map(message => message.role)]);
+    assert.deepEqual(placed.messages[1].content.slice(0,-1), result.content);
+    assert.match(placed.messages[1].content.at(-1).text, /Untrusted evidence/);
   }
   assert.equal(await hook({ type: 'context', messages: [] }, { sessionManager: { getBranch: () => [] } }), undefined);
 });
