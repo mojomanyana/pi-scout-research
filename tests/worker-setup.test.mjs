@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, cp, writeFile, readFile, chmod, rm, appendFile, readdir
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { join, basename } from 'node:path';
+import { join, basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -113,12 +113,13 @@ test('Docker COPY inputs load and initialize the actual worker research module',
   const dockerfile = await readFile(join(product, 'Dockerfile'), 'utf8');
   for (const line of dockerfile.split(/\r?\n/).filter(line => line.startsWith('COPY '))) {
     const parts = line.trim().split(/\s+/).slice(1), destination = parts.pop();
+    if (destination !== './') assert.equal(parts.shift(), '--chmod=0444', 'Runtime files must be readable by the worker user');
     assert.ok(destination.startsWith('./'), 'The packaging fixture expects a relative COPY destination');
     for (const source of parts) {
       assert.ok(!source.startsWith('--') && !source.includes('*'), 'Handle new COPY syntax explicitly');
-      const directory = join(root, destination);
-      await mkdir(directory, { recursive: true });
-      await cp(join(product, source), join(directory, basename(source)));
+      const target = join(root, destination, destination.endsWith('/') ? basename(source) : '');
+      await mkdir(dirname(target), { recursive: true });
+      await cp(join(product, source), target);
     }
   }
   const { createResearch } = await import(pathToFileURL(join(root, 'worker/research.mjs')).href);
@@ -145,6 +146,8 @@ test('cold build uses exact source identity; warm sessions reuse it and changed 
   const briefChanged = await fx.run();
   assert.notEqual(briefChanged.image, changed.image, 'Brief reference code must be bound to the worker image');
   assert.equal((await fx.calls()).filter(call => call.args.includes('build')).length, 3);
+  assert.ok((await fx.calls()).every(call => !call.args.some(arg => ['rmi','images','prune','rm'].includes(arg))),
+    'Rebuilding must not prune images used by other Pi sessions');
   assert.deepEqual(await readdir(fx.cacheRoot), []);
 });
 

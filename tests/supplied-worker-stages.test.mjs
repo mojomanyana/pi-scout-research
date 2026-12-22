@@ -5,7 +5,7 @@ import { createRequest } from '../lib/worker-protocol.mjs';
 
 const image = process.env.SCOUT_TEST_WORKER_IMAGE;
 
-test('supplied-page worker exposes fetch, then brief submission and repair, then final answer', {
+test('supplied-page worker exposes fetch, then brief submission and repair, then preserves an incomplete brief without unused prose', {
   skip: image ? false : 'Set SCOUT_TEST_WORKER_IMAGE to the immutable candidate Docker image.',
   timeout: 45000,
 }, async () => {
@@ -38,8 +38,10 @@ test('supplied-page worker exposes fetch, then brief submission and repair, then
       content: step ? [{ type: 'toolCall', id: 'call-' + index, name: step[0], arguments: step[1] }]
         : [{ type: 'text', text: 'The supplied manual does not cover this release.' }] };
   } });
-  assert.deepEqual(visible, [['research_supplied'], ['research_brief'], ['research_brief'], []]);
-  assert.equal(result.usage.modelCalls, 4);
+  assert.deepEqual(visible, [['research_supplied'], ['research_brief'], ['research_brief']]);
+  assert.equal(result.usage.modelCalls, 3);
+  assert.ok(result.brief.gaps.some(g => g.includes('No applicable source.')));
+  assert.match(result.answer, /incomplete/i);
   assert.equal(result.status, 'incomplete');
   assert.equal(result.brief.findings.length, 0);
   assert.equal(result.brief.scope, request.scope);

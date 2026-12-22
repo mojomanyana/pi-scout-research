@@ -284,7 +284,8 @@ test('native-loaded extension captures model, forwards only worker context, save
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], model);
   assert.equal(calls[0][1], workerContext);
-  assert.deepEqual(Object.keys(calls[0][2]), ['signal']);
+  assert.deepEqual(Object.keys(calls[0][2]), ['signal', 'sessionId']);
+  assert.match(calls[0][2].sessionId, /^[a-f0-9-]{36}$/);
   assert.equal(calls[0][2].signal, signal);
   assert.equal(result.details.semanticApproval, false);
   assert.equal(result.details.protectedOnline, false);
@@ -591,6 +592,52 @@ test('the host reports a budget stop without counting a blocked provider call or
   assert.equal(result.details.failure.usage.calls.started, 1);
   assert.equal(result.usage.totalTokens, 20);
   assert.doesNotMatch(result.content.map(c => c.text).join(' '), /login|reconnect/);
+});
+
+test('preflight stops once with accurate host usage and no repeat worker during the request', enabled, async t => {
+  let calls = 0, workers = 0;
+  const fx = await fixture(t, async opts => {
+    workers++;
+    await opts.onModelRequest({ messages: [] }, opts.signal);
+    await assert.rejects(opts.onModelRequest({ messages: [] }, opts.signal), /limit reached/);
+    throw Object.assign(Error('model error'), { code: 'WORKER_ERROR', runtime: {
+      failure: { code: 'MODEL_REQUEST_FAILED' }, cleanup: { confirmed: true }, modelCallbackSettled: true } });
+  }, undefined, { PI_SCOUT_MAX_TOKENS: '9000' });
+  fx.entries.push({ type: 'message', id: 'turn', message: { role: 'user' } });
+  const ctx = { model, modelRegistry: { streamSimple: (_model, _context, options) => ({ result: async () => {
+    calls++;
+    assert.ok(options.maxTokens >= 8192 && options.maxTokens < 9000);
+    return { stopReason: 'stop', content: [], usage: { input: 600, output: 200, cacheRead: 200, cacheWrite: 0, totalTokens: 1000 } };
+  } }) }, sessionManager: { getSessionId: () => 'preflight-owner', getBranch: () => fx.entries } };
+  const run = question => fx.tool.execute(question, { question, scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+  const first = await run('first');
+  assert.equal(first.details.failure.code, 'REQUEST_LIMIT');
+  assert.equal(first.details.researchBudget.preflight.remaining, 8000);
+  assert.equal(first.usage.totalTokens, 1000);
+  const second = await run('second');
+  assert.equal(second.details.stopped, 'tokens');
+  assert.equal(second.details.workerStarted, false);
+  assert.equal(second.usage, undefined);
+  assert.deepEqual([calls,workers],[1,1]);
+});
+
+test('direct mode local preflight denial never masquerades as a provider error', enabled, async t => {
+  const agentDir = await mkdtemp(join(tmpdir(), 'scout-direct-limit-'));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  const fx = await fixture(t, () => assert.fail('unexpected Docker dispatch'), async () => {
+    throw Object.assign(new Error('fixture'), { code:'DOCKER_UNAVAILABLE' });
+  }, { PI_SCOUT_WORKER_MODE:'public', PI_SCOUT_DIRECT_URLS:'1', PI_CODING_AGENT_DIR:agentDir, PI_SCOUT_MAX_TOKENS:'1024' });
+  t.mock.method(globalThis, 'fetch', async () => new Response('Fixture evidence', {status:200}));
+  let called = false;
+  const ctx = { model, modelRegistry: { streamSimple() { called = true; throw Error('unexpected'); } },
+    sessionManager:{getSessionId:()=>'direct',getBranch:()=>fx.entries} };
+  const result = await fx.tool.execute('test', {question:'Find fixture evidence',scope:'Fixture',
+    sourceUrls:['https://93.184.216.34/fixture']}, new AbortController().signal, undefined, ctx);
+  assert.equal(result.details.failure.code,'REQUEST_LIMIT');
+  assert.equal(result.details.failure.workerStarted,false);
+  assert.equal(result.details.stopped,'tokens');
+  assert.equal(called,false);
+  assert.equal(result.usage,undefined);
 });
 
 test('a brief storage failure retains completed host usage without claiming the brief was saved', enabled, async t => {

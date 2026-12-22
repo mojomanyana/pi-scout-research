@@ -163,3 +163,25 @@ test('oversized supplied page: bounded excerpts retain exact late text, review s
   assert.match(checked.brief.gaps.join(' '),/oversized/);
   assert.equal(checked.brief.findings[0].citations[0].quote,quote);
 });
+
+test('only an accepted partial draft after supplied retrieval can finish without a redundant summary',async t=>{
+ const {invoke,brief,finish}=await fixture(t,[good]);
+ const text='The recommended retention is two days.';
+ const pages=(await invoke('research_supplied',{},async()=>response(good,text))).details.pages;
+ const source=pages[0].passages[0].sourceId;
+ const item={claim:text,status:'supported',reason:'Exact instruction.',citations:[{sourceId:source,start:1,end:1,quote:text}]};
+ await assert.rejects(invoke('research_brief',brief([{...item,citations:[]}])));
+ const complete=await invoke('research_brief',brief([item]));
+ assert.notEqual(complete.terminate,true);
+ const missing={...brief([item]),gaps:['Missing information about archival.']};
+ const partial=await invoke('research_brief',missing);
+ assert.equal(partial.terminate,true);
+ const checked=await finish(false);
+ assert.equal(checked.status,'incomplete');
+ assert.deepEqual(checked.brief.findings,complete.details.brief.findings);
+ const citation=checked.brief.findings[0].citations[0];
+ assert.equal(citation.quote,text);assert.equal(citation.locator,good);
+ assert.match(citation.sha256,/^[a-f0-9]{64}$/);assert.ok(Number.isFinite(Date.parse(citation.retrievedAt)));
+ assert.deepEqual(checked.brief.gaps,missing.gaps);
+ assert.equal(partial.details.semanticApproval,false);
+});

@@ -1,6 +1,7 @@
 // Shared by native tests: a real Pi AgentSession with Scout's three extensions and a scripted,
 // network-free provider. Requires SCOUT_PI_SDK_ROOT. Not a test file itself.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,7 +31,9 @@ export async function start(t, script = () => undefined, env = {}) {
   Object.assign(process.env, { PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_CODING_AGENT_DIR: join(root, 'agent') },
     typeof env === 'function' ? env(root) : env);
   const pi = await import(pathToFileURL(resolve(sdk, 'dist/index.js')).href);
-  const { createAssistantMessageEventStream } = await import(pathToFileURL(resolve(sdk, '../pi-ai/dist/index.js')).href);
+  const nested = resolve(sdk, 'node_modules/@earendil-works/pi-ai/dist/index.js');
+  const { createAssistantMessageEventStream } = await import(pathToFileURL(
+    existsSync(nested) ? nested : resolve(sdk, '../pi-ai/dist/index.js')).href);
   const settingsManager = pi.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off',
     enableAnalytics: false, enableInstallTelemetry: false, packages: [], extensions: [], skills: [], prompts: [], themes: [] });
   const resourceLoader = new pi.DefaultResourceLoader({ cwd: root, agentDir: join(root, 'agent'), settingsManager,
