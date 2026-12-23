@@ -3,6 +3,20 @@ import { validateStart, validateResult, parseFrame, encodeFrame, MAX_FRAME_BYTES
 import { ModelBridge, boundedLines } from './bridge.mjs';
 import { scoutFailure, failureCode, workerFailureFrame } from '../lib/worker-failure.mjs';
 
+// Exercise the real entry point during the image build as the runtime user.
+// No request, model, browser or provider is initialized by this check.
+if (process.argv.length === 3 && process.argv[2] === '--check-startup') {
+  const { readFile, access } = await import('node:fs/promises');
+  const { runResearch } = await import('./session.mjs');
+  const skill = await readFile(new URL('../research/SKILL.md', import.meta.url), 'utf8');
+  const engine = new URL('./dist/index.js', import.meta.resolve('pi-web-access/package.json'));
+  await access(engine, 4);
+  if (typeof runResearch !== 'function' || !skill.trim() || process.getuid?.() !== 1000) {
+    throw Error('Scout startup check failed');
+  }
+  process.exit(0);
+}
+
 let request, bridge, phase = 'WORKER_PROTOCOL';
 const controller = new AbortController();
 const send = value => process.stdout.write(encodeFrame(value));
