@@ -93,13 +93,15 @@ Scout rechecks the earlier brief's size and digest, branch permission and curren
 
 Each loaded Scout extension shares these defaults across an active investigation on the current branch. Steering while Pi is still working keeps its original allowance. A fresh user request after Pi settles receives a fresh allowance.
 
-| Setting | Default | Counts |
-| --- | ---: | --- |
-| `PI_SCOUT_MAX_SEARCHES` | 4 | Admitted attempts, including unsuccessful setups |
-| `PI_SCOUT_MAX_CALLS` | 12 | Scout model requests started by the host |
-| `PI_SCOUT_MAX_TOKENS` | 120000 | Reported Scout tokens, including cache reads and writes |
+With a compatible Pi Daddy, open `/dashboard settings` for the web controls. For the terminal, use `/dashboard split`, then press **5** and **p**. These controls apply to the next investigation. Zero in any field pauses new research. Larger allowances can increase model usage.
 
-Set whole numbers in Pi's environment before starting. Zero disables new research. Counters stay in memory until reload or the next request. An SDK call without a user message gets its own allowance. Hosts without agent lifecycle events use the latest user entry.
+| Saved field in `ecosystem.json` | Default | Environment fallback | Counts |
+| --- | ---: | --- | --- |
+| `scout.maxSearches` | 8 | `PI_SCOUT_MAX_SEARCHES` | Admitted attempts, including unsuccessful setups |
+| `scout.maxCalls` | 24 | `PI_SCOUT_MAX_CALLS` | Scout model requests started by the host |
+| `scout.maxTokens` | 240000 | `PI_SCOUT_MAX_TOKENS` | Reported Scout tokens, including cache reads and writes |
+
+Use nonnegative whole numbers. Each saved value under `scout` in the active Pi profile's `ecosystem.json` takes precedence over its environment fallback. Reset deletes only that saved value, restoring its environment fallback or the default. Invalid limits block new research. Counters stay in memory until reload or the next request. An SDK call without a user message gets its own allowance. Hosts without agent lifecycle events use the latest user entry. When setting `PI_CODING_AGENT_DIR`, use an absolute directory path.
 
 Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
 

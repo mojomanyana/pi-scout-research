@@ -16,7 +16,7 @@ import { usageText } from '../lib/worker-usage.mjs';
 import { scoutStatus } from './status.ts';
 import { bindTaskDispatch, finishTaskDispatch, type CleanupState, type DispatchReceipt } from './task-dispatch.ts';
 import { bindTaskHistory } from './task-history.ts';
-import { researchQueue } from './research-control.mjs';
+import { configuredResearchLimits, researchQueue } from './research-control.mjs';
 import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 import { chooseResearchModel } from '../lib/research-model.mjs';
@@ -35,15 +35,20 @@ export default function scoutWorker(pi: ExtensionAPI) {
   const unsubscribeModelSettings = pi.events?.on?.('scout:model-settings:v1', (probe: any) => {
     try { probe?.report?.(); } catch { /* Optional settings probe cannot fail Scout. */ }
   });
+  // Share just the effective numeric limits. The dashboard owns the operator's settings edits.
+  const unsubscribeLimits = pi.events?.on?.('scout:research-limits:v1', (probe: any) => {
+    try { probe?.report?.(configuredResearchLimits()); } catch { /* No usable configuration to report. */ }
+  });
   pi.on?.('session_shutdown', () => {
     unsubscribeModelSettings?.();
+    unsubscribeLimits?.();
   });
   const captureOwner = scoutOwner(pi);
   const configuration = Object.fromEntries(['PI_SCOUT_WORKER_IMAGE', 'PI_SCOUT_WORKER_MODE',
     'PI_SCOUT_DOCKER_PATH', 'PI_SCOUT_DOCKER_HOST'].flatMap(key =>
       process.env[key] === undefined ? [] : [[key, process.env[key]]]));
   const briefs = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
-  const schedule = researchQueue(pi);
+  const schedule = researchQueue(pi, configuredResearchLimits);
   let busy = false;
   let cleanupBlocked = false;
   const observe = scoutStatus(pi, 'worker', { dockerConfiguration: configuration, workerState: () => ({ busy, cleanupBlocked }) });

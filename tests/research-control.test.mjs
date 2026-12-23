@@ -28,7 +28,7 @@ function harness(env = {}) {
 }
 
 test('parallel submissions settle serially, reuse one exact question and reset on new user',async()=>{
-  const h=harness();
+  const h=harness({PI_SCOUT_MAX_SEARCHES:'4'});
   const out=await Promise.all(['a','b','b','c','d','e'].map(q=>h.send(q)));
   assert.equal(h.peak(),1);
   assert.deepEqual(h.order,['a','b','c','d']);
