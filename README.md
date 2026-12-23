@@ -29,7 +29,7 @@ If Docker is closed or unavailable and you supply explicit `sourceUrls` (officia
 
 Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (2 MiB / 15s limit, no cookies). Open-ended web search still requires Docker isolation.
 
-In direct mode Scout asks the model to select exact, short lines from the displayed passages.
+In direct mode Scout asks the model to select exact, short lines from the displayed passages. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
 The quoted text becomes the finding. Free-form responses stay unverified in the private brief.
 An unavailable page, a different release in the supplied URL, a prompt limit or an unresolved gap
 keeps the record incomplete. With usable extracts Scout returns a partial result. With no verified

@@ -44,3 +44,20 @@ test('an oversized response is cancelled as soon as it crosses the page allowanc
    dnsLookup:async()=>[{address:'93.184.216.34'}],fetchImpl:async()=>new Response(payload)});
  assert.match(page.error,/2 MiB/);assert.equal(cancelled,true);assert.ok(pieces<=34);
 });
+
+test('formatting does not split the subject or exception from a cited statement', () => {
+  const html = '<p>The <a href="/rules" title="Rate > 2"><strong>blue</strong></a> switch is off\n' +
+    'in <code>Quiet</code> mode. Press <kbd>F2</kbd> to edit.</p>' +
+    '<ul><li>Keep <em>drafts</em>.</li><li>Skip uploads.</li></ul>' +
+    '<pre><code>a  = 1\nb  = 2</code></pre><p>See<br>below.</p>';
+  assert.deepEqual(stripHtmlToText(html).split(/\n+/), [
+    'The blue switch is off in Quiet mode.', 'Press F2 to edit.', 'Keep drafts.', 'Skip uploads.',
+    'a  = 1', 'b  = 2', 'See', 'below.',
+  ]);
+});
+
+test('hidden markup cannot become a standalone quote', () => {
+  const html = '<p>Do <!--comment-->not <i>send</i>.</p><script>bad()</script><style>bad()</style>' +
+    '<template>unpublished</template><div>Tags &lt;i&gt; stay literal.</div>';
+  assert.deepEqual(stripHtmlToText(html).split(/\n+/), ['Do not send.', 'Tags <i> stay literal.']);
+});
