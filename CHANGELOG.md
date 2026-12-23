@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0 - 2026-12-23
+
+- The restricted worker can traverse its read-only program directories. Image builds run an offline startup check under the same user. A worker that exits silently before its first message reports WORKER_STARTUP without disclosing its error stream.
+- Preserve the investigation budget across steering messages. Reuse a matching saved result only while its evidence is still available.
+
 ## 1.5.1 - 2026-12-17
 
 - Keep evidence warnings with results that already contain the exact saved reference. Saving a new brief now leaves those earlier messages in place, which helps prompt reuse. Missing or withheld references still receive a separate reminder.

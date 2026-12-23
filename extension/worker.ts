@@ -43,7 +43,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
     'PI_SCOUT_DOCKER_PATH', 'PI_SCOUT_DOCKER_HOST'].flatMap(key =>
       process.env[key] === undefined ? [] : [[key, process.env[key]]]));
   const briefs = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
-  const schedule = researchQueue();
+  const schedule = researchQueue(pi);
   let busy = false;
   let cleanupBlocked = false;
   const observe = scoutStatus(pi, 'worker', { dockerConfiguration: configuration, workerState: () => ({ busy, cleanupBlocked }) });
@@ -59,7 +59,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
     }, { additionalProperties: false }),
     async execute(_id, args, signal, update, ctx) {
       const owner = captureOwner(ctx);
-      return schedule({ ctx, owner, args, signal, update }, run);
+      return schedule({ ctx, owner, args, signal, update, briefRoot: briefs.root }, run);
       async function run(meter: any) {
         if (cleanupBlocked) throw new Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
         const ecoCfg = loadEcosystemConfig(process.env);
@@ -151,9 +151,10 @@ export default function scoutWorker(pi: ExtensionAPI) {
               };
               let msg;
               try {
-                msg = await meter.invoke(() => ctx.modelRegistry.streamSimple(selectedModel, context as any,
-                  { signal, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result());
+                msg = await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any,
+                  { signal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result(), { context, model: selectedModel });
               } catch {
+                if (meter.stopped && !signal?.aborted) throw scoutFailure('REQUEST_LIMIT');
                 throw scoutFailure(signal?.aborted ? 'CANCELLED' : 'MODEL_REQUEST_FAILED');
               }
               if (signal?.aborted) throw scoutFailure('CANCELLED');
@@ -243,9 +244,9 @@ export default function scoutWorker(pi: ExtensionAPI) {
             onModelRequest: async (context: unknown, modelSignal: AbortSignal) => {
               // Pi resolves the selected provider and credentials in the parent.
               // Only the isolated worker's public conversation crosses this boundary.
-              const message = await meter.invoke(() => ctx.modelRegistry.streamSimple(selectedModel, context as any, {
-                signal: modelSignal, ...(thinking === 'off' ? {} : { reasoning: thinking }),
-              }).result());
+              const message = await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any, {
+                signal: modelSignal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }),
+              }).result(), { context, model: selectedModel });
               // The host runner records any reported usage before classifying an
               // error/aborted response, so failed research does not erase its usage.
               if (message.stopReason === 'error' || message.stopReason === 'aborted') {
@@ -337,6 +338,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
             'runtime' in error && typeof error.runtime === 'object' && error.runtime;
           const cause = limited ? { code: 'REQUEST_LIMIT', runtime: { ...limited, usage: meter.snapshot() } } : error;
           const failure = failureReceipt(cause, { requestId, phase, cleanupBlocked });
+          if (phase === 'research' && cleanup === 'not-started') failure.workerStarted = false;
           if (failure.workerStarted === false) cleanup = 'not-started';
           // Failure receipts stay native to Scout. The shared view receives bounded status only.
           record(_id, 'worker-brief', cleanupBlocked ? 'unconfirmed' : 'failed',

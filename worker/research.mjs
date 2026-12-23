@@ -153,7 +153,16 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
         // Leave room for an honest stop after the last validated draft.
         if (gaps.size === 0) validateBrief({ ...draft, gaps: [budgetGap] }, catalog);
       }
-      const saved = await save(draft); modelBriefSaved = true; pendingBriefFailure = false; lastCorrection = undefined; return result({ saved: true, status: briefOutcome(saved), brief: saved, semanticApproval: false }); }) },
+      const saved = await save(draft);
+      modelBriefSaved = true; pendingBriefFailure = false; lastCorrection = undefined;
+      const status = briefOutcome(saved);
+      // After a supplied-page save Pi removes all tools. For incomplete work
+      // the host renders the validated brief and discards the final prose.
+      // Never stop a repair, a discovery run or an ordinary complete answer.
+      const receipt = result({ saved: true, status, brief: saved, semanticApproval: false });
+      if (suppliedOnly && collected && status === 'incomplete') return { ...receipt, terminate: true };
+      return receipt;
+    }) },
   ];
   if (suppliedOnly) {
     tools.push({ name: 'research_supplied', label: 'Read supplied pages', parameters: object({}), reachesTools: ['fetch_content'],

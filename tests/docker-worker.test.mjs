@@ -82,6 +82,42 @@ function runOptions(overrides = {}) {
     limits: { commandMs: 300, wallMs: 2000, drainMs: 50 }, ...overrides };
 }
 
+test('before first frame, a silent exit reports startup and zero provider use without copying diagnostics', async () => {
+  for (const code of [0, 1, 126]) {
+    const { run, state } = fakeDocker({ onStart({ child, close }) {
+      child.stderr.write('do not echo this private path');
+      close(code);
+    } });
+    let calls = 0;
+    await assert.rejects(run(runOptions({ onModelRequest: async () => { calls++; } })), error => {
+      const receipt = failureReceipt(error);
+      assert.equal(receipt.code, 'WORKER_STARTUP');
+      assert.equal(receipt.category, 'setup');
+      assert.equal(receipt.stage, 'initializing');
+      assert.equal(receipt.origin, 'host-observed');
+      assert.equal(receipt.cleanup, 'confirmed');
+      assert.equal(receipt.transport.modelRequests, 0);
+      assert.equal(receipt.transport.frames, 0);
+      assert.ok(receipt.transport.stderrBytes > 0);
+      assert.doesNotMatch(JSON.stringify(receipt), /private path|do not echo/);
+      return true;
+    });
+    assert.equal(calls, 0);
+    assert.equal(state.exists, false);
+  }
+});
+
+test('partial output and exits after progress do not claim the worker failed to start', async () => {
+  for (const partial of [true, false]) {
+    const { run } = fakeDocker({ onStart({ child, emit, close }) {
+      if (partial) child.stdout.write('{"type":');
+      else emit({ type: 'progress', stage: 'starting' });
+      close(1);
+    } });
+    await assert.rejects(run(runOptions()), error => failureReceipt(error).code === 'WORKER_EXIT');
+  }
+});
+
 test('public discovery is negotiated, single-use and cannot carry worker-controlled arguments', async () => {
   for (const scenario of ['public', 'preferred', 'old-image', 'old-host', 'offline', 'known-url', 'changed-query', 'duplicate']) {
     let calls = 0;

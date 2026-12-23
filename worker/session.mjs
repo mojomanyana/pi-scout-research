@@ -87,13 +87,25 @@ export async function runResearch(request, bridge, { cwd = '/workspace', signal 
       await session.prompt(`Research this request.\nQuestion: ${request.question}\nScope: ${request.scope}${request.sourceUrls?.length ? `\nKnown source URLs (caller-provided leads, not verified publisher identity): ${JSON.stringify(request.sourceUrls)}` : ''}`);
       fallback = 'WORKER_FAILED';
       signal?.throwIfAborted();
-      const last = session.messages.findLast(message => message.role === 'assistant');
+      const messages = session.messages;
+      const at = messages.findLastIndex(message => message.role === 'assistant');
+      const last = messages[at];
       const budgetStopped = suppliedOnly && modelBridge.exhausted;
-      if (!budgetStopped && (!last || last.stopReason !== 'stop')) throw scoutFailure(
+      // A native terminate hint is honored only when the entire tool batch
+      // succeeded. Confirm every call and receipt before skipping unused prose.
+      const calls = last?.content?.filter(part => part.type === 'toolCall') ?? [];
+      const receipts = messages.slice(at + 1).filter(m => m.role === 'toolResult');
+      const partial = suppliedOnly && research.hasCollectedPages() && research.hasModelBrief() &&
+        last?.stopReason === 'toolUse' && calls.length > 0 && calls.length === receipts.length &&
+        calls.every((call, i) => call.name === 'research_brief' && receipts[i].toolName === call.name &&
+          receipts[i].toolCallId === call.id && !receipts[i].isError &&
+          receipts[i].details?.saved === true && receipts[i].details?.status === 'incomplete');
+      if (!partial && !budgetStopped && (!last || last.stopReason !== 'stop')) throw scoutFailure(
         ['error', 'aborted'].includes(last?.stopReason) ? failureCode({ code: bridge.failureCode }, 'MODEL_INCOMPLETE') : 'MODEL_INCOMPLETE');
-      const answer = session.getLastAssistantText();
+      const answer = partial ? 'Research incomplete. Use the saved findings, citations and gaps.' : session.getLastAssistantText();
       if (!budgetStopped && !answer?.trim()) throw scoutFailure('ANSWER_MISSING');
       const finished = await research.finish(answer, budgetStopped);
+      if (partial && finished.status !== 'incomplete') throw scoutFailure('MODEL_INCOMPLETE');
       const stats = session.getSessionStats();
       return { type: 'result', version: 1, requestId: request.requestId, ...finished, sources: research.sources(), usage: { input: stats.tokens.input, output: stats.tokens.output, cacheRead: stats.tokens.cacheRead, cacheWrite: stats.tokens.cacheWrite, totalTokens: stats.tokens.total, modelCalls: suppliedOnly ? modelBridge.calls : stats.assistantMessages } };
     } catch (error) {

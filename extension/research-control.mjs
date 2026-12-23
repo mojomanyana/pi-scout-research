@@ -1,5 +1,6 @@
 // Local to one loaded Scout extension. Never share a result across branches or model destinations.
-import { createHash } from 'node:crypto';
+import { branchAuthorization, destinationIdentity, readBriefReference, validateReference } from '../lib/brief-reference.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 import { createUsageTracker } from '../lib/worker-usage.mjs';
 
 const defaults = { searches: 4, calls: 12, tokens: 120000 };
@@ -20,8 +21,13 @@ function requestKey(ctx, owner) {
   if (!last) return undefined;
   return JSON.stringify([owner.generation, owner.sessionId, ctx.cwd, last.id ?? last.timestamp]);
 }
-export function researchQueue() {
-  let busy = false, state;
+// The latest user entry is a cancellation fence. It is not a new allowance
+// when Pi delivers steering before the current agent has settled.
+export function researchQueue(pi) {
+  let busy = false, state, active;
+  pi?.on?.('agent_start', () => { active ??= {}; });
+  pi?.on?.('agent_settled', () => { active = undefined; });
+  pi?.on?.('session_shutdown', () => { active = undefined; state = undefined; });
   const queue = [];
   function release() {
     const next = queue.shift();
@@ -42,47 +48,103 @@ export function researchQueue() {
       signal?.addEventListener('abort', cancel, { once: true });
     });
   }
-  return async function run({ ctx, owner, args, signal, update, env = process.env }, execute) {
+  return async function run({ ctx, owner, args, signal, update, briefRoot, env = process.env }, execute) {
     const key = requestKey(ctx, owner);
+    const run = active;
+    const scope = JSON.stringify([owner.generation, owner.sessionId, ctx.cwd]);
+    if (run && key && scope !== run.scope) {
+      run.scope = scope;
+      run.first = key;
+    }
+    const allowance = key && run ? run.first : key;
     const modelKey = () => JSON.stringify([ctx.model?.provider, ctx.model?.id, ctx.model?.api, ctx.model?.baseUrl]);
     const model = modelKey();
     if (busy) update?.({ content: [{ type: 'text', text: 'Scout queued behind the active search.' }], details: { stage: 'queued' } });
     await acquire(signal);
     try {
       signal?.throwIfAborted();
-      if (!owner.current() || requestKey(ctx, owner) !== key || model !== modelKey())
+      const current = () => owner.current() && run === active && requestKey(ctx, owner) === key && model === modelKey();
+      if (!current())
         throw Error('Scout request changed while queued. Review the active question.');
-      if (key === undefined || key !== state?.key) state = { key, searches: 0, calls: 0, tokens: 0, seen: new Set() };
+      if (allowance === undefined || allowance !== state?.key)
+        state = { key: allowance, searches: 0, calls: 0, tokens: 0, seen: new Map() };
+      const window = state;
       const limits = researchLimits(env);
       const meter = providerMeter(state, limits);
-      const fingerprint = createHash('sha256').update(JSON.stringify([args.question, args.scope, args.sourceUrls ?? []])).digest('hex');
+      const fingerprint = createHash('sha256').update(JSON.stringify([model, args.question, args.scope, args.sourceUrls ?? []])).digest('hex');
       const stop = name => ({
         content: [{ type: 'text', text: name === 'duplicate'
           ? 'This exact Scout search already returned evidence for this request. Reuse the earlier brief and its gaps. No new search started.'
           : 'Scout request limit reached (' + name + '). Use existing evidence, state remaining uncertainty and stop research until the user requests more.' }],
         details: { workerStarted: false, stopped: name }
       });
-      if (state.seen.has(fingerprint)) return meter.finish(stop('duplicate'));
+      const previous = window.seen.get(fingerprint);
+      if (previous) {
+        // Legacy direct callers without a store only receive a duplicate
+        // notice. A real Pi tool returns an exact pointer only after checking
+        // the active branch, model destination, saved length and digest again.
+        if (!briefRoot) return meter.finish(stop('duplicate'));
+        const verified = await verifiedRepeat(briefRoot, previous.reference, ctx, current);
+        signal?.throwIfAborted();
+        if (!current()) throw Error('Scout request changed while checking prior evidence.');
+        if (verified) {
+          const reused = stop('duplicate');
+          reused.content[0].text = 'Reuse this verified reference with scout_brief_read. Prior coverage: ' +
+            previous.status + '. Recheck freshness, citations and gaps. No new search or approval.\n' + JSON.stringify(verified);
+          Object.assign(reused.details, { reusedReference: verified, reusedStatus: previous.status, semanticApproval: false });
+          return meter.finish(reused);
+        }
+        window.seen.delete(fingerprint);
+      }
       const hit = state.searches >= limits.searches ? 'searches' : meter.limit();
       if (hit) return meter.finish(stop(hit));
       state.searches++;
       const result = await execute(meter);
-      if (result.details?.briefReference && !result.details?.outputWithheld) state.seen.add(fingerprint);
+      if (result.details?.briefReference && !result.details?.outputWithheld && owner.current() && state === window) {
+        const status = ['complete', 'incomplete'].includes(result.details.researchStatus) ? result.details.researchStatus : 'unknown';
+        window.seen.set(fingerprint, { reference: structuredClone(result.details.briefReference), status });
+      }
       return meter.finish(result);
     } finally { release(); }
   };
+}
+
+async function verifiedRepeat(root, input, ctx, current) {
+  try {
+    const ref = validateReference(input);
+    const destination = await destinationIdentity(ctx);
+    if (!destination || !current()) return;
+    const read = await readBriefReference(root, ref, {
+      maxBytes: 4, // readBriefReference verifies all bytes before returning an excerpt
+      authorize: async reference => current() && await branchAuthorization(ctx, reference, destination) && current(),
+    });
+    if (read.ok && current()) return ref;
+  } catch { /* A missing or changed receipt cannot stand in for a fresh search. */ }
+}
+
+// The host sees the whole public context, including any reconstructed deltas.
+// Reserve a conservative estimate and room for a useful answer before dispatch.
+// Never remove evidence to squeeze a request into the remaining allowance.
+function planRequest(context, model, remaining) {
+  const bytes = Buffer.byteLength(JSON.stringify(context), 'utf8');
+  const input = Math.ceil(bytes / 3) + 256;
+  const maximum = Number.isSafeInteger(model?.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192;
+  const required = input + Math.min(maximum, 8192);
+  return { input, maximum, required, remaining, available: remaining - input };
 }
 
 // Only usage observed at the provider boundary counts. Worker totals describe the same requests.
 export function providerMeter(state, limits) {
   const tracker = createUsageTracker();
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-  let priced = 0, stopped;
+  const cacheId = randomUUID(); // isolated worker prefix, never the parent Pi identifier
+  let priced = 0, stopped, preflight;
+  const remaining = () => Math.max(0, limits.tokens - state.tokens - (state.unmeasuredReserve ?? 0));
   function limit() {
     if (state.calls >= limits.calls) return 'calls';
-    if (state.tokens >= limits.tokens) return 'tokens';
+    if (state.preflightBlocked || !remaining()) return 'tokens';
   }
-  function observe(usage) {
+  function observe(usage, reserve) {
     const total = usage?.cost?.total;
     if (Number.isFinite(total) && (total > 0 || (total === 0 && usage.cost.totalFromProvider === true))
         && Number.isFinite(cost.total + total)) {
@@ -92,30 +154,52 @@ export function providerMeter(state, limits) {
         if (Number.isFinite(n) && n >= 0 && Number.isFinite(cost[k] + n)) cost[k] += n;
       }
     }
-    if (Number.isSafeInteger(usage?.totalTokens) && usage.totalTokens >= 0) state.tokens += usage.totalTokens;
+    if (Number.isSafeInteger(usage?.totalTokens) && usage.totalTokens >= 0 && Number.isSafeInteger(state.tokens + usage.totalTokens))
+      state.tokens += usage.totalTokens;
+    else if (reserve) state.unmeasuredReserve = (state.unmeasuredReserve ?? 0) + reserve;
   }
   return {
     limit,
     get stopped() { return stopped; },
     snapshot: tracker.snapshot,
-    async invoke(start) {
+    async invoke(start, request) {
       if (limit()) {
         stopped = limit();
         throw Error('Scout request limit reached: ' + stopped);
       }
+      const options = { sessionId: cacheId };
+      let reserve = 0;
+      if (request) {
+        const { input, maximum, required, remaining: left, available } =
+          planRequest(request.context, request.model, remaining());
+        if (required > left) {
+          stopped = 'tokens';
+          state.preflightBlocked = true;
+          preflight = { required, remaining: left };
+          throw Error('Scout request limit reached: tokens');
+        }
+        if (available < maximum) options.maxTokens = available;
+        reserve = input + Math.min(maximum, available);
+      }
       state.calls++;
       const settle = tracker.start();
       let response;
-      try { response = await start(); return response; }
-      finally { settle(response); observe(response?.usage); }
+      try { response = await start(options); return response; }
+      finally { settle(response); observe(response?.usage, reserve); }
     },
     finish(result) {
       const snapshot = tracker.snapshot();
       const missing = snapshot.calls.started - priced;
       const counted = snapshot.calls.started > 0;
-      const budget = { searches: state.searches, calls: state.calls, tokens: state.tokens, limits };
+      const budget = { searches: state.searches, calls: state.calls, tokens: state.tokens, limits,
+        ...(preflight ? { preflight } : {}),
+        ...(state.tokens > limits.tokens ? { overrun: state.tokens - limits.tokens } : {}),
+        ...(state.unmeasuredReserve ? { unmeasuredReserve: state.unmeasuredReserve } : {}) };
       const details = { ...result.details, researchBudget: budget, scoutUsage: { ...snapshot, unpricedCalls: missing } };
       const extra = [];
+      if (budget.overrun) extra.push('Reported tokens exceeded the allowance by ' + budget.overrun + '. Stop research.');
+      if (budget.unmeasuredReserve) extra.push('Reserved for missing provider usage: ' + budget.unmeasuredReserve + ' tokens (estimate only).');
+      if (preflight) extra.push('Next call needs an estimated ' + preflight.required + ' tokens including output room, with ' + preflight.remaining + ' remaining. No provider call started for that step.');
       if (stopped) {
         details.stopped = stopped;
         extra.push('Scout request limit reached (' + stopped + '). Stop research. Report existing findings and unresolved questions.');

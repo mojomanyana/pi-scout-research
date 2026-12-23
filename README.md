@@ -89,7 +89,9 @@ Scout reports cleanup for workers it starts. Daddy manages delegation and cleanu
 
 Scout runs one search at a time. Up to 16 more can wait in order. Cancellation, a changed session or a changed active question can cancel queued work. Once Scout has saved evidence, repeating the exact question, scope and ordered URL list in the same request directs Pi back to the earlier brief.
 
-Each loaded Scout extension shares these defaults across searches for the latest user message on the active branch.
+Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. Changed or missing evidence requires a fresh, admitted search. A repeated reference retains its earlier coverage and carries no new approval.
+
+Each loaded Scout extension shares these defaults across an active investigation on the current branch. Steering while Pi is still working keeps its original allowance. A fresh user request after Pi settles receives a fresh allowance.
 
 | Setting | Default | Counts |
 | --- | ---: | --- |
@@ -97,7 +99,11 @@ Each loaded Scout extension shares these defaults across searches for the latest
 | `PI_SCOUT_MAX_CALLS` | 12 | Scout model requests started by the host |
 | `PI_SCOUT_MAX_TOKENS` | 120000 | Reported Scout tokens, including cache reads and writes |
 
-Set whole numbers in Pi's environment before starting. Zero disables new research. Counters are in memory and reset on a new user message or reload. An SDK call without a user message gets its own allowance. Checks happen before each search and provider call. A final response can cross the token threshold, and missing usage cannot count toward it. These limits apply only to Scout. They do not cap the whole session's bill.
+Set whole numbers in Pi's environment before starting. Zero disables new research. Counters stay in memory until reload or the next request. An SDK call without a user message gets its own allowance. Hosts without agent lifecycle events use the latest user entry.
+
+Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
+
+For supplied pages, a validated partial brief can finish as soon as the save succeeds. Pi already builds its partial answer from checked evidence and open gaps. Rejected citations still require correction. Complete results keep their answer step. When upgrading Scout, old worker images remain available for sessions using them. Reclaim their disk space after those sessions finish.
 
 When a limit stops research, report what is known and what still needs checking. Pi Daddy 2.1 or later can show Scout's measured calls, reported tokens, partial results and limits in request health. Prices depend on provider data.
 
