@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { researchQueue, providerMeter } from '../extension/research-control.mjs';
+import { preserveComparison } from '../extension/refresh.mjs';
 import { BriefStore } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 
@@ -20,9 +21,9 @@ function flow(env={},root){
  function end(){pi.emit('agent_settled',{},ctx)}
  function send(question,body,custom={}){
    const args={question,scope:'document',...custom};
-   return schedule({ctx,owner:{sessionId:'example-session',generation,current:()=>current},args,env,briefRoot:root},async meter=>{
+   return schedule({ctx,owner:{sessionId:'example-session',generation,current:()=>current},args,env,briefRoot:root},async (meter,open)=>{
     started.push(question);
-    if(body)return body(meter,args);
+    if(body)return body(meter,args,open);
     await meter.invoke(async()=>({usage:usage(875)}));return {content:[],details:{}};
    });
  }
@@ -159,14 +160,15 @@ async function comparison(t){
  let first;
  const cite=(i,version)=>({locator:urls[i],sha256:version.repeat(64),retrievedAt:'2026-01-01T00:00:00Z'});
  const finding=(...citations)=>({status:'supported',claim:'PRIVATE PHRASE',citations});
- const run=async (meter,args)=>{
+ const run=async (meter,args,open)=>{
    await meter.invoke(async()=>({usage:usage(200)}),{context,model});
-   const saved=await new BriefStore(root).save('example-session',{question:args.question,scope:args.scope,gaps:[],
+   const {brief,status}=preserveComparison({status:'complete',brief:{question:args.question,scope:args.scope,gaps:[],
     findings:args.refresh ? [finding(cite(0,'d')),finding(cite(1,'b'))] :
-      [finding(cite(0,'a')),finding(cite(1,'b')),finding(cite(2,'c')),finding(cite(0,'a'),cite(2,'c'))]});
+      [finding(cite(0,'a')),finding(cite(1,'b')),finding(cite(2,'c')),finding(cite(0,'a'),cite(2,'c'))]}},open);
+   const saved=await new BriefStore(root).save('example-session',brief);
    first??=saved;
    f.branch.push({type:'custom',customType:'scout-worker-brief-v2',data:{reference:saved.reference,destination:await destinationIdentity(f.ctx)}});
-   return {details:{briefReference:saved.reference,researchStatus:'complete'},content:[]};
+   return {details:{briefReference:saved.reference,researchStatus:status},content:[]};
  };
  const refresh={sourceUrls:urls.slice(0,2),refresh:true};
  await f.send('compare',run,{sourceUrls:urls});
@@ -184,7 +186,7 @@ test('targeted refresh reopens just the earlier findings that depend on changed 
  assert.equal(older.details.stopped,'superseded');
  assert.equal(f.started.length,2);
  const latest=await f.send('compare',run,{sourceUrls:refresh.sourceUrls});
- assert.equal(latest.details.stopped,'duplicate');assert.equal(latest.details.reusedStatus,'complete');
+ assert.equal(latest.details.stopped,'duplicate');assert.equal(latest.details.reusedStatus,'incomplete');
 });
 test('a missing, corrupt, revoked, mismatched or ambiguous baseline cannot trigger a paid refresh or leak a pointer',async t=>{
  for(const fault of ['missing','corrupt','permission','scope','other','ambiguous']){

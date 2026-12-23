@@ -249,3 +249,47 @@ test('partial retention does not expose evidence after an owner or model-destina
     if (change === 'destination') assert.equal(fx.entries[0].data.researchStatus, 'incomplete');
   }
 });
+
+test('a clean page recheck cannot erase earlier dissent or claim coverage of the other pages', enabled, async t => {
+  for (const scenario of ['dissent', 'subset', 'all']) {
+    let calls = 0;
+    const fx = await fixture(t, async ({ request }) => {
+      const reply = partialResult(request);
+      const first = ++calls === 1;
+      const disputed = first && scenario === 'dissent';
+      reply.result.status = disputed ? 'incomplete' : 'complete';
+      reply.result.answer = 'Page evidence collected.';
+      reply.result.brief.gaps = disputed ? ['ORIGINAL PRIVATE QUALIFICATION'] : [];
+      reply.result.brief.findings = request.sourceUrls.map((locator, i) => ({
+        status: 'supported', claim: 'Always use a label.', reason: 'Quoted.',
+        citations: [{ locator, sourceId: 'source-' + i, sha256: 'a'.repeat(64), start: 1, end: 1,
+          quote: 'Always use a label.', retrievedAt: '2026-01-02T00:00:00Z' }],
+      }));
+      return reply;
+    });
+    fx.entries.push({ type: 'message', id: 'one', message: { role: 'user' } });
+    const ctx = { cwd: fx.root, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }) },
+      sessionManager: { getSessionId: () => 'same-owner', getBranch: () => fx.entries } };
+    const check = (sourceUrls, refresh = false) => fx.tool.execute('step-' + calls,
+      { question: 'Accessible forms', scope: 'Compare sources', sourceUrls, refresh }, new AbortController().signal, undefined, ctx);
+    const urls = ['https://one.example/', 'https://two.example/'];
+    const pages = scenario === 'subset' ? urls.slice(0, 1) : urls;
+    await check(urls);
+    const answer = await check(pages, true);
+    const status = scenario === 'all' ? 'complete' : 'incomplete';
+    assert.deepEqual(answer.details.refresh?.unchanged, pages.map((_, i) => i + 1));
+    const saved = JSON.parse(await readFile(answer.details.briefPath, 'utf8'));
+    const latest = fx.entries.at(-1);
+    const repeated = await check(pages);
+    assert.equal(calls, 2);
+    assert.deepEqual([answer.details.researchStatus, answer.details.result.status, latest.data.researchStatus,
+      repeated.details.reusedStatus], Array(4).fill(status), scenario);
+    assert.deepEqual(answer.details.result.brief, saved);
+    assert.doesNotMatch(JSON.stringify([answer, latest, repeated]), /ORIGINAL PRIVATE QUALIFICATION/);
+    if (status === 'complete') assert.deepEqual(saved.gaps, []);
+    else {
+      assert.match(saved.gaps.join(' '), /earlier comparison/i);
+      assert.match(referenceNotice([latest], 'worker'), /Research is incomplete/);
+    }
+  }
+});

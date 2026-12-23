@@ -25,6 +25,15 @@ export function currentPair(ctx, before, after) {
   } catch { return false; }
 }
 
+// Persist the boundary before recording a status, indexing the brief or reusing its citations.
+export function preserveComparison(result, open) {
+  if (!open) return result;
+  const { brief } = result;
+  const gap = 'Check the earlier comparison for unreviewed pages, gaps and dissent.';
+  const gaps = brief.gaps.length >= 12 || brief.gaps.includes(gap) ? brief.gaps : [...brief.gaps, gap];
+  return { ...result, status: 'incomplete', brief: { ...brief, gaps } };
+}
+
 // Describe the earlier finding numbers, never the contents. A changed passage does not prove a changed fact.
 export function compareSources(args, before, after) {
   if (![before, after].every(b => b?.question === args.question && b?.scope === args.scope &&

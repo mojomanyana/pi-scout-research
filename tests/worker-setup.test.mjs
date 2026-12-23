@@ -180,7 +180,8 @@ test('only a missing default CLI or WSL stub selects the Desktop fallback; stopp
   skip: process.platform !== 'linux' && 'WSL client selection needs Linux',
 }, async t => {
   const fx = await fixture(t);
-  const defaultEnv = { ...fx.env }; delete defaultEnv.PI_SCOUT_DOCKER_PATH;
+  const defaultEnv = { ...fx.env, DOCKER_HOST: '', DOCKER_CONTEXT: '' };
+  delete defaultEnv.PI_SCOUT_DOCKER_PATH;
   const stub = await fx.run({ env: { ...defaultEnv, SCOUT_TEST_STUB: '1' } });
   assert.equal(stub.dockerPath, join(fx.bin, 'docker.exe'));
   assert.deepEqual(stub.dockerArgs, ['--host', 'npipe:////./pipe/dockerDesktopLinuxEngine']);

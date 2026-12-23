@@ -1,6 +1,7 @@
 // Local to one loaded Scout extension. Never share a result across branches or model destinations.
 import { checkedBrief, compareSources, currentPair } from './refresh.mjs';
 import { randomUUID } from 'node:crypto';
+import { briefOutcome } from '../lib/brief.mjs';
 import { digest } from '../lib/catalog.mjs';
 import { createUsageTracker } from '../lib/worker-usage.mjs';
 import { readScoutConfig } from '../lib/ecosystem-config.mjs';
@@ -93,7 +94,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
       });
       const unavailable = () => stop('unavailable', 'No single accessible brief matches these pages. Keep the comparison open. No new search started.');
       const retired = row => targets.some(t => row.retired?.has(t));
-      let prior = window.seen.get(fingerprint);
+      let prior = window.seen.get(fingerprint), openComparison = false;
       if (args.refresh) {
         if (!targets.length) return unavailable();
         if (!prior) {
@@ -115,6 +116,9 @@ export function researchQueue(pi, readLimits = researchLimits) {
           details: { workerStarted: false, stopped: 'duplicate', reusedReference: checked.reference,
             reusedStatus: prior.status, semanticApproval: false },
         });
+        if (!Array.isArray(checked.body.gaps) || !Array.isArray(checked.body.findings)) return unavailable();
+        openComparison = targets.length !== prior.targets.length || prior.status !== 'complete'
+          || briefOutcome(checked.body) !== 'complete';
       }
       const hit = state.searches >= limits.searches ? 'searches' : meter.limit();
       if (hit) return stop(hit, 'Scout request limit reached (' + hit + '). Use existing evidence, state remaining uncertainty and stop research until the user requests more.');
@@ -124,7 +128,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
           for (const target of targets)
             if (row.targets.includes(target)) (row.retired ??= new Set()).add(target);
       }
-      const result = await execute(meter);
+      const result = await execute(meter, openComparison);
       if (result.details?.briefReference && !result.details?.outputWithheld) {
         const withheld = () => meter.finish({ isError: true,
           content: [{type:'text', text:'The evidence or permissions changed. Keep the comparison open.'}],
@@ -139,7 +143,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
           const diff = compareSources(args, before.body, after.body);
           if (!diff) return withheld();
           result.details.refresh = diff;
-          result.content.push({type:'text',text:'Earlier finding numbers by cited snapshot. Recheck changed or unavailable evidence. Keep prior gaps and dissent. ' + JSON.stringify(diff)});
+          result.content.push({type:'text',text:'Earlier findings by cited snapshot. Review changed or unavailable evidence. ' + JSON.stringify(diff)});
         }
         window.seen.set(fingerprint, { reference, status, family, targets });
       }
