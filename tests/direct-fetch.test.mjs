@@ -26,15 +26,21 @@ test('fetchPublicOfficialPages strips HTML and extracts relevant passages withou
     scope: 'node:sqlite',
     sourceUrls: ['https://nodejs.org/api/sqlite.html'],
     dnsLookup: async () => [{ address: '104.20.23.46', family: 4 }],
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'content-type': 'text/html' }),
-      arrayBuffer: async () => Buffer.from(html),
-    }),
+    fetchImpl: async () => new Response(html, { headers: { 'content-type': 'text/html' } }),
   });
   assert.equal(pages.length, 1);
   assert.equal(pages[0].error, undefined);
   assert.ok(pages[0].passages.length >= 1);
   assert.match(pages[0].passages[0].text, /DatabaseSync/);
+});
+
+test('an oversized response is cancelled as soon as it crosses the page allowance',async()=>{
+ let pieces=0,cancelled=false;
+ const payload=new ReadableStream({
+   pull(controller){controller.enqueue(new Uint8Array(65536));if(++pieces===80)controller.close();},
+   cancel(){cancelled=true;}
+ });
+ const [page]=await fetchPublicOfficialPages({question:'test',scope:'public',sourceUrls:['https://example.org/'],
+   dnsLookup:async()=>[{address:'93.184.216.34'}],fetchImpl:async()=>new Response(payload)});
+ assert.match(page.error,/2 MiB/);assert.equal(cancelled,true);assert.ok(pieces<=34);
 });

@@ -92,3 +92,15 @@ test('the original contradiction remains a hold after serialization', () => {
   assert.equal(restored.brief.findings[0].status, 'unverified');
   assert.match(restored.brief.gaps.join(' '), /HTTP 503/);
 });
+
+test('a reachable dissenting page cannot disappear merely because the answer selected another page',()=>{
+  const counter = 'https://counter.example.org/rules';
+  const evidence=prepareDirectEvidence(ask([url,counter]), [page,{url:counter,passages:[{text:'Version 2 also.'}]}]);
+  const only=run(evidence,selection());
+  assert.equal(only.status,'incomplete');
+  assert.match(only.brief.gaps.join(' '), /Source 2.*no cited passage/);
+  const both=run(evidence,JSON.stringify({extracts:[extract,{sourceId:'p2-1',quote:'Version 2 also.'}],gaps:['Conflicting coverage.']}));
+  assert.equal(both.status,'incomplete');
+  assert.equal(both.brief.findings.length,2);
+  assert.equal(briefOutcome({findings:[{status:'conflicting'}],gaps:[]}), 'incomplete');
+});

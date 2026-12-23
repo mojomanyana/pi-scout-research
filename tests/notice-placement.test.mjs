@@ -90,12 +90,11 @@ test('without the originating result the notice leads after summaries and stays 
   assert.equal(place([], entries)[0].timestamp, 0);
   // A summary later in the conversation is not a leading message.
   assert.equal(position(place([user('Start'), assistant(), branch, user('Continue')], entries)), 0);
-  // A newest legacy entry has no exact reference to locate, even when a result on the branch carries one.
+  // An unsupported record cannot move the latest valid reference or insert a new prompt.
   for (const kind of ['worker', 'local']) {
     const legacy = [entry(kind, first), { type: 'custom', customType: `${KINDS[kind].entry}-v1`, data: { brief: {}, sha256: first.sha256 } }];
-    const restored = place([summary, user('Research this'), assistant(['save', KINDS[kind].tool]), saved(kind, first)], legacy, kind);
-    assert.equal(position(restored, kind), 1);
-    assert.match(restored[1].content, /^Legacy Scout brief/);
+    const messages=[summary, user('Research this'), assistant(['save', KINDS[kind].tool]), saved(kind, first)];
+    assert.deepEqual(place(messages,legacy,kind),place(messages,legacy.slice(0,1),kind));
   }
 });
 

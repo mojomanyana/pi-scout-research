@@ -100,7 +100,7 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
     try {
       if (value?.question !== request.question) throw briefValidation('REQUEST_MISMATCH', 'question');
       if (value?.scope !== request.scope) throw briefValidation('REQUEST_MISMATCH', 'scope');
-      next = validateBrief(value, catalog);
+      next = validateBrief(value, catalog, { targets: request.sourceUrls });
     } catch (error) { throw briefCorrection(error) ? error : scoutFailure('BRIEF_INVALID'); }
     try { await store.save(request.requestId, next); }
     catch { throw scoutFailure('BRIEF_STORAGE_FAILED'); }

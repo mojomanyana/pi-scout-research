@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BriefStore, validateBrief } from '../lib/brief.mjs';
 import { Catalog } from '../lib/catalog.mjs';
-import { readBriefReference, referenceNotice, branchAuthorization, destinationIdentity } from '../lib/brief-reference.mjs';
+import { validateReference, readBriefReference, referenceNotice, branchAuthorization, destinationIdentity } from '../lib/brief-reference.mjs';
 
 const brief = { version: 1, question: 'Public question 🧭', scope: 'This fixture', questions: [],
   doneWhen: 'Evidence is explicit', findings: [], gaps: ['Unavailable body'] };
@@ -74,7 +74,8 @@ test('local and Docker restoration insert references only and obey active branch
   for (const [kind, type] of [['local', 'scout-brief'], ['worker', 'scout-worker-brief']]) {
     const old = { type: 'custom', customType: `${type}-v1`, data: { brief, sha256: saved.sha256 } };
     const fresh = { type: 'custom', customType: `${type}-v2`, data: { reference: saved.reference } };
-    assert.match(referenceNotice([old], kind), /Legacy/);
+    assert.equal(referenceNotice([old], kind), undefined);
+    assert.throws(() => validateReference({...saved.reference, bytes: 24001}), /Invalid/);
     const notice = referenceNotice([old, fresh], kind);
     assert.ok(notice.includes(saved.sha256));
     assert.equal(notice.includes(brief.question), false);

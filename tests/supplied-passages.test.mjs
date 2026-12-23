@@ -185,3 +185,26 @@ test('only an accepted partial draft after supplied retrieval can finish without
  assert.deepEqual(checked.brief.gaps,missing.gaps);
  assert.equal(partial.details.semanticApproval,false);
 });
+
+test('the worker counts every supplied comparison page and the host rejects an erased gap',async t=>{
+ const extra='https://alternate.example/manual';
+ const {invoke,brief,finish}=await fixture(t,[good,extra]);
+ let active=0,peak=0;
+ const {details}=await invoke('research_supplied',{},async(_,{url})=>{
+   peak=Math.max(peak,++active);
+   await new Promise(resolve=>setImmediate(resolve));active--;
+   return response(url,url===good?'Retention is automatic.':'Automatic by default.');
+ });
+ assert.equal(peak,2);
+ const first=finding(details.pages[0].passages[0],'Retention is automatic.');
+ const second=finding(details.pages[1].passages[0],'Automatic by default.');
+ const save=await invoke('research_brief',brief([first]));
+ assert.equal(save.details.status,'incomplete');
+ const partial=await finish();
+ assert.match(partial.brief.gaps.join(' '),/Source 2.*no cited passage/);
+ const fake={...partial,status:'complete',brief:{...partial.brief,gaps:[]}};
+ const request=createRequest({mode:'public',question:partial.brief.question,scope:partial.brief.scope,sourceUrls:[good,extra],model});
+ assert.throws(()=>validateResult({...fake,requestId:request.requestId},request),/status/);
+ const complete=await invoke('research_brief',brief([first,second]));
+ assert.equal(complete.details.status,'complete'); // coverage alone, independent of factual agreement
+});

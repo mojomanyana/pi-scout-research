@@ -59,6 +59,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
     parameters: Type.Object({
       question: Type.String({ minLength: 1, maxLength: 4000 }),
       scope: Type.String({ minLength: 1, maxLength: 4000 }),
+      refresh: Type.Optional(Type.Boolean({ description: 'Recheck only named URLs from the same question and scope in this investigation. Requires an accessible original brief. Costs one search.' })),
       sourceUrls: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 6, uniqueItems: true,
         description: 'Known exact public HTTPS source URLs; no credentials or fragments. Public mode only. These are retrieval targets, not proof of official ownership or evidence already checked.' })),
     }, { additionalProperties: false }),

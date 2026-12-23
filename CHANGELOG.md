@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Recheck named pages under the original research allowance and identify affected findings. Keep missing citations and disagreement visible.
+- Reserve capacity across concurrent requests and retain provider billing labels only when every charge is explicit.
+- Stop oversized direct downloads during streaming. Use current Pi session events and one 24,000-byte brief limit.
+
 ## 1.7.0 - 2026-12-23
 
 - Set persistent per-investigation allowances from Pi Daddy or the Scout section of ecosystem.json.

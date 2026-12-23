@@ -166,7 +166,7 @@ test('Scout extension loads through the selected native Pi SDK and exposes quest
   const extension = loaded.extensions[0];
   assert.deepEqual([...extension.tools.keys()], ['scout_research']);
   const schema = extension.tools.get('scout_research').definition.parameters;
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'scope', 'sourceUrls']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'refresh', 'scope', 'sourceUrls']);
   assert.equal(schema.additionalProperties, false);
   assert.equal(extension.handlers.get('context').length, 1);
 });
@@ -505,12 +505,13 @@ test('native Pi tool execution preserves failure status and a bounded session re
 });
 
 test('session and branch changes during failure cannot append or publish diagnostics to the new owner', enabled, async t => {
-  for (const event of ['session_start', 'session_switch', 'session_fork', 'session_tree']) {
+  for (const reason of ['startup', 'new', 'resume', 'fork', 'reload', 'tree']) {
+    const event = reason === 'tree' ? 'session_tree' : 'session_start';
     let fx, ctx, sessionId = 'old-owner';
     const publications = [];
     fx = await fixture(t, async () => {
-      if (event === 'session_switch') sessionId = 'new-owner';
-      for (const handler of fx.extension.handlers.get(event)) await handler({type:event,reason:'resume'}, ctx);
+      if (reason === 'new') sessionId = 'new-owner';
+      for (const handler of fx.extension.handlers.get(event)) await handler({type:event,reason}, ctx);
       publications.length = 0;
       throw Object.assign(new Error('Private failure content'), { code: 'SOURCE_FETCH_FAILED', runtime: { cleanup: { confirmed: true } } });
     });

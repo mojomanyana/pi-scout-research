@@ -151,7 +151,7 @@ test('owner and effective destination changes during optional indexing withhold 
     fx = await fixture(t, async options => partialResult(options.request), { inventory: 1, refresh: 1 }, async () => {
       if (change === 'owner') {
         session = 'new-owner'; fx.entries.length = 0;
-        for (const handler of fx.extension.handlers.get('session_switch')) await handler({}, ctx);
+        for (const handler of fx.extension.handlers.get('session_start')) await handler({}, ctx);
         fx.publications.length = 0;
       } else endpoint = 'https://changed.invalid';
     });

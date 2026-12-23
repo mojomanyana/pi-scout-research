@@ -89,7 +89,9 @@ Scout reports cleanup for workers it starts. Daddy manages delegation and cleanu
 
 Scout runs one search at a time. Up to 16 more can wait in order. Cancellation, a changed session or a changed active question can cancel queued work. Once Scout has saved evidence, repeating the exact question, scope and ordered URL list in the same request directs Pi back to the earlier brief.
 
-Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. Changed or missing evidence requires a fresh, admitted search. A repeated reference retains its earlier coverage and carries no new approval.
+Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. A changed, missing or unauthorized brief leaves the comparison open. Scout withholds its contents and avoids a silent paid retry. A fresh investigation can gather new evidence. A repeated reference retains its earlier coverage and carries no new approval.
+
+To recheck evidence in the same investigation, Scout can set `refresh` with the original question, scope and only the affected URLs. It must find one accessible baseline. The normal search, call and token limits still apply. A refresh reports which earlier findings depend on changed, unchanged or unavailable passages and which it did not inspect. The comparison stays open for earlier gaps and dissent. A matching passage alone says nothing about whether the original conclusion is correct.
 
 Each loaded Scout extension shares these defaults across an active investigation on the current branch. Steering while Pi is still working keeps its original allowance. A fresh user request after Pi settles receives a fresh allowance.
 
@@ -230,10 +232,8 @@ through `scout:resolve:v1`, with current owner/destination checks and an explici
 in-process authorization callback for cross-session disclosure. A model cannot
 provide that callback. No Bookie, Daddy or Principal installation is required.
 
-Older briefs remain unchanged; their legacy bodies are no longer automatically
-restored. They require explicit inspection before reuse because they do not
-carry the new destination binding. This does not remove earlier tool messages,
-assistant prose or compaction summaries from Pi history.
+The v4 reader accepts current destination-bound references up to 24,000 bytes.
+Older records are left in place. Start a new task for older work without current evidence.
 
 When Daddy is present, Scout contributes observed worker and retained-brief
 status to its terminal dashboard, including whether retained research is incomplete.
