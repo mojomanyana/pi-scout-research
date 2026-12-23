@@ -152,6 +152,8 @@ test('direct HTTPS reports source, provider and answer failures before publishin
   assert.equal(success.details.mode,'direct-urls');
   assert.match(success.content[0].text,/Fixture evidence/);
   assert.equal(success.details.researchStatus, 'complete');
+  assert.deepEqual(fx.entries.at(-1).data.counts, { cited: 1, unverified: 0, gaps: 0, conflicts: 0 });
+  assert.doesNotMatch(JSON.stringify(fx.entries.at(-1)), /Fixture evidence/);
   fetchOk = false;
   const before = calls;
   assert.equal((await run()).details.failure.code,'SOURCE_FETCH_FAILED');

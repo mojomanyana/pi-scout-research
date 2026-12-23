@@ -199,6 +199,8 @@ export default function scoutWorker(pi: ExtensionAPI) {
                 mode: 'direct-urls',
                 savedAt: new Date().toISOString(),
                 researchStatus: status,
+                counts: { cited: cited.length, unverified: directBrief.findings.length - cited.length,
+                  gaps: directBrief.gaps.length, conflicts: 0 },
               };
               pi.appendEntry('scout-worker-brief-v2', directRetained);
               if (workspace) await rememberWorkspaceBrief(briefs.root, workspace, { ...directRetained, kind: 'worker' }, { authorize: owner.current }).catch(() => false);
