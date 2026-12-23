@@ -3,6 +3,7 @@ import { checkedBrief, compareSources, currentPair } from './refresh.mjs';
 import { randomUUID } from 'node:crypto';
 import { briefOutcome } from '../lib/brief.mjs';
 import { digest } from '../lib/catalog.mjs';
+import { stoppedNotice } from '../lib/notice-placement.mjs';
 import { createUsageTracker } from '../lib/worker-usage.mjs';
 import { readScoutConfig } from '../lib/ecosystem-config.mjs';
 
@@ -89,10 +90,10 @@ export function researchQueue(pi, readLimits = researchLimits) {
       const family = digest(JSON.stringify([model, args.question, args.scope]));
       const targets = (args.sourceUrls ?? []).map(url => digest(url));
       const fingerprint = digest(JSON.stringify([family, targets]));
-      const stop = (reason, text) => meter.finish({
-        content: [{ type: 'text', text }], details: { workerStarted: false, stopped: reason }
+      const stop = reason => meter.finish({
+        content: [{ type: 'text', text: stoppedNotice(reason) }], details: { workerStarted: false, stopped: reason }
       });
-      const unavailable = () => stop('unavailable', 'No single accessible brief matches these pages. Keep the comparison open. No new search started.');
+      const unavailable = () => stop('unavailable');
       const retired = row => targets.some(t => row.retired?.has(t));
       let prior = window.seen.get(fingerprint), openComparison = false;
       if (args.refresh) {
@@ -105,7 +106,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
         }
       }
       if (prior) {
-        if (retired(prior)) return stop('superseded', 'A page was rechecked. Keep the old comparison open and inspect the newer evidence.');
+        if (retired(prior)) return stop('superseded');
         const checked = await checkedBrief(briefRoot, prior.reference, ctx, current);
         signal?.throwIfAborted();
         if (!current()) throw Error('Scout request changed while checking prior evidence.');
@@ -121,7 +122,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
           || briefOutcome(checked.body) !== 'complete';
       }
       const hit = state.searches >= limits.searches ? 'searches' : meter.limit();
-      if (hit) return stop(hit, 'Scout request limit reached (' + hit + '). Use existing evidence, state remaining uncertainty and stop research until the user requests more.');
+      if (hit) return stop(hit);
       state.searches++;
       if (args.refresh) {
         for (const row of window.seen.values())

@@ -257,7 +257,8 @@ test('native-loaded extension captures model, forwards only worker context, save
   });
   const calls = [];
   const ctx = { model, privateParentTranscript: 'must-not-be-forwarded',
-    modelRegistry: { streamSimple: (...args) => { calls.push(args); return { result: async () => ({ stopReason: 'stop' }) }; } },
+    modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }),
+      streamSimple: (...args) => { calls.push(args); return { result: async () => ({ stopReason: 'stop' }) }; } },
     sessionManager: { getSessionId: () => 'fixture-session', getBranch: () => fx.entries } };
   const signal = new AbortController().signal;
   const cancelled = new AbortController();
@@ -403,7 +404,8 @@ test('a changed effective model destination withholds completed worker output bu
   const [hook] = fx.extension.handlers.get('context');
   const placed = await hook({ messages: [{ role: 'toolResult', toolCallId: 'one', toolName: 'scout_research', ...result },
     { role: 'assistant', content: [] }] }, ctx);
-  assert.equal(placed.messages[1].customType, 'scout-worker-context', 'A withheld result still returns the reference its notice follows');
+  assert.equal(placed.messages.some(m => m.customType === 'scout-worker-context'), false);
+  assert.ok(!JSON.stringify(placed).includes(fx.entries[0].data.reference.sha256));
 });
 
 test('unsettled setup prevents duplicate builds or worker launches in the same session', enabled, async t => {

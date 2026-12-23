@@ -8,7 +8,7 @@ import { Catalog } from '../lib/catalog.mjs';
 import { consolidate } from './worker-citations.mjs';
 import { BriefStore, briefOutcome } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
-import { placeReferenceNotice } from '../lib/notice-placement.mjs';
+import { audience, guardScoutHistory } from '../lib/notice-placement.mjs';
 import { activate, branchUsesScout, readsScoutSkill, researchRequested, scoutToolsFor } from '../lib/tool-activation.mjs';
 import { scoutStatus } from './status.ts';
 import { bindTaskHistory } from './task-history.ts';
@@ -94,10 +94,12 @@ export default function research(pi: ExtensionAPI) {
     description: 'List sources configured in this parent Pi session, marking web entries not fetched yet. Listing never makes network requests. This local catalog is separate from scout_research worker sources: an empty list is valid and does not diagnose a worker failure or prevent public worker research.',
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute(_id, _args, _signal, _update, ctx) {
+      const target = audience(await destinationIdentity(ctx));
       const current = await catalog(ctx);
       const web = await profile();
-      return result([...current.list().map(source => ({ ...source, available: true })),
-        ...(web?.list() ?? []).filter(source => !current.has(source.id)).map(source => ({ ...source, available: false }))]);
+      const sources = [...current.list().map(source => ({ ...source, available: true })),
+        ...(web?.list() ?? []).filter(source => !current.has(source.id)).map(source => ({ ...source, available: false }))];
+      return { ...result(sources), details: { sources, scoutAudience: target } };
     },
   });
   pi.registerTool({
@@ -116,6 +118,7 @@ export default function research(pi: ExtensionAPI) {
         if (!owner.current()) throw new Error('The original Scout session branch changed. Read the source in the selected branch.');
       };
       signal?.throwIfAborted();
+      const target = audience(await destinationIdentity(ctx));
       let current = await catalog(ctx);
       const web = await profile();
       assertOwner();
@@ -176,7 +179,8 @@ export default function research(pi: ExtensionAPI) {
       }
       signal?.throwIfAborted();
       assertOwner();
-      return result(current.read(args.sourceId, args.start, args.end, args.offset));
+      const page = current.read(args.sourceId, args.start, args.end, args.offset);
+      return { ...result(page), details: { ...page, scoutAudience: target } };
     },
   });
   pi.registerTool({
@@ -228,6 +232,5 @@ export default function research(pi: ExtensionAPI) {
       return { block: true, reason: 'This profile permits approved source fetching only; discovery is not authorized' };
     }
   });
-  pi.on('context', async (event, ctx) =>
-    placeReferenceNotice(event.messages, ctx.sessionManager.getBranch(), 'local'));
+  guardScoutHistory(pi, 'local');
 }

@@ -232,8 +232,15 @@ through `scout:resolve:v1`, with current owner/destination checks and an explici
 in-process authorization callback for cross-session disclosure. A model cannot
 provide that callback. No Bookie, Daddy or Principal installation is required.
 
-The v4 reader accepts current destination-bound references up to 24,000 bytes.
-Older records are left in place. Start a new task for older work without current evidence.
+Scout also checks model history on each request. A change of model, provider
+or effective endpoint hides earlier Scout results, arguments and notices.
+A branch must still contain a matching permission for a saved brief. Pi can
+summarize the surrounding conversation while Scout leaves tool inputs and
+evidence out of both compaction and branch summaries. An approved destination
+can request the exact excerpt again. The original session stays on disk.
+This filter covers Scout tools. It cannot remove text quoted in an ordinary
+message or a summary already saved. Start a fresh task for older work without
+current evidence.
 
 When Daddy is present, Scout contributes observed worker and retained-brief
 status to its terminal dashboard, including whether retained research is incomplete.

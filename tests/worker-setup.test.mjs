@@ -331,11 +331,17 @@ test(process.platform === 'win32'
   const fx = await fixture(t);
   const runner = join(fx.root, 'crash-runner.mjs');
   await writeFile(runner, `${runnerSetup}
-await prepareWorker({ packageRoot: process.argv[2], cacheRoot: process.argv[3] });
+try { await prepareWorker({ packageRoot: process.argv[2], cacheRoot: process.argv[3] }); }
+catch (error) {
+  process.stderr.write(String(error.code || error.name));
+  process.exitCode = 1;
+}
 `);
   const parent = spawn(process.execPath, [runner, fx.packageRoot, fx.cacheRoot], {
-    env: { ...fx.env, SCOUT_TEST_BUILD_DELAY: '1200' }, stdio: 'ignore',
+    env: { ...fx.env, SCOUT_TEST_BUILD_DELAY: '1200' }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
   });
+  let failure = '';
+  parent.stderr.on('data', chunk => { failure = (failure + chunk).slice(-100); });
   const exited = new Promise(resolve => parent.once('close', resolve));
   t.after(() => { try { parent.kill('SIGKILL'); } catch {} });
   let client, owner;
@@ -343,7 +349,10 @@ await prepareWorker({ packageRoot: process.argv[2], cacheRoot: process.argv[3] }
   // four child processes start on a loaded machine.
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    assert.equal(parent.exitCode, null, 'Runner exited before the build handshake');
+    if (parent.exitCode !== null) {
+      await exited;
+      assert.fail('Runner exited before the build handshake. Exit ' + parent.exitCode + ', code ' + failure);
+    }
     client = (await fx.calls()).find(call => call.args.includes('build'));
     const locks = await readdir(fx.cacheRoot).catch(() => []);
     owner = undefined;

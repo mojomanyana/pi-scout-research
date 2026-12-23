@@ -1,3 +1,4 @@
+import { guardScoutHistory } from '../lib/notice-placement.mjs';
 import { onScoutSession } from './owner.ts';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -32,6 +33,7 @@ export default function scoutBriefs(pi: ExtensionAPI) {
   let owner: ExtensionContext | undefined;
   let epoch = 0;
   const bind = (_event: unknown, ctx: ExtensionContext) => { owner = ctx; epoch++; };
+  guardScoutHistory(pi, 'reader');
   onScoutSession(pi, bind);
   pi.on('model_select', bind);
   pi.on('session_shutdown', () => { owner = undefined; epoch++; });
