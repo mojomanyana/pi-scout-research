@@ -35,7 +35,9 @@ async function fixture(t, callback, setup = async ({ env }) => ({ image: env.PI_
   await writeFile(join(root, 'lib', 'fixture-runner.mjs'), `export const runScout = options => globalThis[Symbol.for(${JSON.stringify(key)})](options);\n`);
   await writeFile(join(root, 'lib', 'fixture-setup.mjs'), `export const prepareWorker = options => globalThis[Symbol.for(${JSON.stringify(`${key}-setup`)})](options);\n`);
   const settings = { PI_SCOUT_WORKER_IMAGE: `sha256:${'1'.repeat(64)}`, PI_SCOUT_WORKER_MODE: 'offline',
-    PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined, ...configuration };
+    PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined,
+    PI_CODING_AGENT_DIR: join(root, 'agent'), PI_SCOUT_MAX_TOKENS: undefined,
+    PI_SCOUT_MAX_SEARCHES: undefined, PI_SCOUT_MAX_CALLS: undefined, ...configuration };
   const old = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(settings)) value === undefined ? delete process.env[key] : process.env[key] = value;
   t.after(() => { for (const [key, value] of Object.entries(old)) value === undefined ? delete process.env[key] : process.env[key] = value; });
@@ -833,14 +835,33 @@ test('native concurrent searches queue behind settlement, share an exact repeat 
     streamSimple:()=>({result:async()=>({stopReason:'stop',content:[],usage:{input:3,output:2,cacheWrite:0,cacheRead:5,totalTokens:10,cost:{input:0.2,output:0.05,total:0.25}}})})},
     sessionManager:{getSessionId:()=> 'queue', getBranch:()=>entries.concat(fx.entries)}};
   const query=(question,i)=>fx.tool.execute('call'+i,{question,scope:'Fixture'},new AbortController().signal,undefined,ctx);
-  const answers=await Promise.all(['a','b','c','d','b','e'].map(query));
-  assert.deepEqual(order,['begin a','end a','begin b','end b','begin c','end c','begin d','end d']);
+  const admitted=['a','b','c','d','e','f','g','h'];
+  const answers=await Promise.all([...admitted,'b','i'].map(query));
+  assert.deepEqual(order,admitted.flatMap(q=>['begin '+q,'end '+q]));
+  assert.deepEqual(answers[0].details.researchBudget.limits, { searches:8, calls:24, tokens:240000 });
+  assert.equal(answers[7].details.researchBudget.tokens,80);
   assert.equal(answers[0].usage.cost.total,0.25);
   assert.equal(answers[0].usage.totalTokens,10);
   assert.equal(answers[3].details.researchBudget.tokens,40);
-  assert.equal(answers[4].details.stopped,'duplicate');
-  assert.equal(answers[5].details.stopped,'searches');
-  assert.equal(answers[5].usage,undefined);
+  assert.equal(answers[8].details.stopped,'duplicate');
+  assert.equal(answers[9].details.stopped,'searches');
+  assert.equal(answers[9].usage,undefined);
   entries.push({type:'message',id:'next',message:{role:'user'}});
-  assert.equal((await query('a',6)).details.researchBudget.tokens,10);
+  assert.equal((await query('a',10)).details.researchBudget.tokens,10);
+});
+
+test('the dashboard probe and the worker share saved Scout limits', enabled, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'scout-live-settings-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'ecosystem.json'), JSON.stringify({ scout: { maxSearches: 0, maxTokens: 5000 } }));
+  const fx = await fixture(t, () => assert.fail('must not start a worker'), undefined,
+    { PI_CODING_AGENT_DIR: dir, PI_SCOUT_MAX_CALLS: '2', PI_SCOUT_MAX_SEARCHES: '3' });
+  const reports = [];
+  fx.bus.emit('scout:research-limits:v1', { report: limits => reports.push(limits) });
+  assert.deepEqual(reports, [{ searches: 0, calls: 2, tokens: 5000 }]);
+  const ctx = { model, sessionManager: { getSessionId: () => 'example', getBranch: () => fx.entries } };
+  const response = await fx.tool.execute('example', { question: 'Example', scope: 'Test' }, undefined, undefined, ctx);
+  assert.equal(response.details.stopped, 'searches');
+  assert.equal(response.details.workerStarted, false);
+  assert.deepEqual(response.details.researchBudget.limits, reports[0]);
 });

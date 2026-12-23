@@ -2,17 +2,29 @@
 import { branchAuthorization, destinationIdentity, readBriefReference, validateReference } from '../lib/brief-reference.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createUsageTracker } from '../lib/worker-usage.mjs';
+import { readScoutConfig } from '../lib/ecosystem-config.mjs';
 
-const defaults = { searches: 4, calls: 12, tokens: 120000 };
-export function researchLimits(env) {
+const defaults = { searches: 8, calls: 24, tokens: 240000 };
+export function researchLimits(env, saved = {}) {
   return Object.fromEntries(Object.entries(defaults).map(([name, fallback]) => {
+    const setting = 'max' + name[0].toUpperCase() + name.slice(1);
+    if (Object.hasOwn(saved, setting)) {
+      const value = saved[setting];
+      if (!Number.isSafeInteger(value) || value < 0)
+        throw Error('Expected a nonnegative whole number for scout.' + setting + ' in ecosystem.json.');
+      return [name, value];
+    }
     const key = 'PI_SCOUT_MAX_' + name.toUpperCase();
     const value = env[key];
     if (value === undefined) return [name, fallback];
-    if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))
+    if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value)))
       throw Error(key + ' must be a nonnegative integer.');
     return [name, Number(value)];
   }));
+}
+
+export function configuredResearchLimits(env = process.env) {
+  return researchLimits(env, readScoutConfig(env).scout);
 }
 
 function requestKey(ctx, owner) {
@@ -23,7 +35,7 @@ function requestKey(ctx, owner) {
 }
 // The latest user entry is a cancellation fence. It is not a new allowance
 // when Pi delivers steering before the current agent has settled.
-export function researchQueue(pi) {
+export function researchQueue(pi, readLimits = researchLimits) {
   let busy = false, state, active;
   pi?.on?.('agent_start', () => { active ??= {}; });
   pi?.on?.('agent_settled', () => { active = undefined; });
@@ -66,10 +78,11 @@ export function researchQueue(pi) {
       const current = () => owner.current() && run === active && requestKey(ctx, owner) === key && model === modelKey();
       if (!current())
         throw Error('Scout request changed while queued. Review the active question.');
+      // Capture one policy per investigation. Queues and steering share its original allowance.
       if (allowance === undefined || allowance !== state?.key)
-        state = { key: allowance, searches: 0, calls: 0, tokens: 0, seen: new Map() };
+        state = { key: allowance, limits: readLimits(env), searches: 0, calls: 0, tokens: 0, seen: new Map() };
       const window = state;
-      const limits = researchLimits(env);
+      const limits = window.limits;
       const meter = providerMeter(state, limits);
       const fingerprint = createHash('sha256').update(JSON.stringify([model, args.question, args.scope, args.sourceUrls ?? []])).digest('hex');
       const stop = name => ({
@@ -191,7 +204,7 @@ export function providerMeter(state, limits) {
       const snapshot = tracker.snapshot();
       const missing = snapshot.calls.started - priced;
       const counted = snapshot.calls.started > 0;
-      const budget = { searches: state.searches, calls: state.calls, tokens: state.tokens, limits,
+      const budget = { searches: state.searches, calls: state.calls, tokens: state.tokens, limits: { ...limits },
         ...(preflight ? { preflight } : {}),
         ...(state.tokens > limits.tokens ? { overrun: state.tokens - limits.tokens } : {}),
         ...(state.unmeasuredReserve ? { unmeasuredReserve: state.unmeasuredReserve } : {}) };

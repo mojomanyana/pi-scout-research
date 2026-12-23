@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0 - 2026-12-23
+
+- Set persistent per-investigation allowances from Pi Daddy or the Scout section of ecosystem.json.
+- New defaults are 8 searches, 24 model calls and 240,000 reported tokens. Existing explicit limits still apply. Changes take effect on the next investigation.
+
 ## 1.6.0 - 2026-12-23
 
 - The restricted worker can traverse its read-only program directories. Image builds run an offline startup check under the same user. A worker that exits silently before its first message reports WORKER_STARTUP without disclosing its error stream.
