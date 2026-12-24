@@ -80,7 +80,7 @@ test('legacy Daddy receives only legacy update fields even when saved inventory 
 
 test('session/model/shutdown changes and host cancellation revoke old refresh closures', enabled, async t => {
   const fx = await fixture(t); await fx.event('session_start'); await fx.save();
-  for (const event of ['model_select', 'session_tree', 'session_switch']) {
+  for (const event of ['model_select', 'session_tree', 'session_start']) {
     const previous = fx.requests.at(-1); await fx.event(event);
     assert.equal(await previous.refresh({ signal: new AbortController().signal }), undefined);
   }
@@ -118,7 +118,7 @@ test('passive local readiness does not read configured source files', enabled, a
 test('a session change during optional local indexing withholds output and further status publication', enabled, async t => {
   let fx;
   fx = await fixture(t, { inventory: 1, refresh: 1 }, { indexHook: async () => {
-    fx.newSession(); await fx.event('session_switch'); fx.publications.length = 0;
+    fx.newSession(); await fx.event('session_start'); fx.publications.length = 0;
   } });
   await fx.event('session_start'); const result = await fx.save();
   assert.equal(result.details.outputWithheld, true); assert.equal(result.details.reason, 'owner-changed');

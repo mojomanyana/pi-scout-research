@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { researchQueue, providerMeter } from '../extension/research-control.mjs';
+import { preserveComparison } from '../extension/refresh.mjs';
 import { BriefStore } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 
@@ -20,9 +21,9 @@ function flow(env={},root){
  function end(){pi.emit('agent_settled',{},ctx)}
  function send(question,body,custom={}){
    const args={question,scope:'document',...custom};
-   return schedule({ctx,owner:{sessionId:'example-session',generation,current:()=>current},args,env,briefRoot:root},async meter=>{
+   return schedule({ctx,owner:{sessionId:'example-session',generation,current:()=>current},args,env,briefRoot:root},async (meter,open)=>{
     started.push(question);
-    if(body)return body(meter,args);
+    if(body)return body(meter,args,open);
     await meter.invoke(async()=>({usage:usage(875)}));return {content:[],details:{}};
    });
  }
@@ -113,10 +114,132 @@ test('reuse needs exact ordered targets, a live matching destination, original b
  await f.send('one',run,{sourceUrls:input.sourceUrls.toReversed()});assert.equal(f.started.length,2);
  const start=async()=>({content:[],details:{}});
  await writeFile(receipt.path,'{}');
- const changed=await f.send('one',start,input);assert(!changed.details.reusedReference);assert.equal(f.started.length,3);
+ const changed=await f.send('one',start,input);assert(!changed.details.reusedReference);
+ assert.equal(changed.details.stopped,'unavailable');assert.equal(f.started.length,2);
  await f.send('two',run,input);
  f.ctx.modelRegistry.getApiKeyAndHeaders=async()=>({ok:true,baseUrl:'https://different.invalid'});
- assert.equal((await f.send('two',start,input)).details.reusedReference,undefined);assert.equal(f.started.length,5);
+ const moved=await f.send('two',start,input);
+ assert.equal(moved.details.reusedReference,undefined);assert.equal(moved.details.stopped,'unavailable');assert.equal(f.started.length,3);
  await f.send('three',run,input);f.branch.pop();
- assert.equal((await f.send('three',start,input)).details.reusedReference,undefined);assert.equal(f.started.length,7);
+ const revoked=await f.send('three',start,input);
+ assert.equal(revoked.details.reusedReference,undefined);assert.equal(revoked.details.stopped,'unavailable');assert.equal(f.started.length,4);
+ f.end();f.begin();await f.send('three',start,input);assert.equal(f.started.length,5);
+});
+
+test('parallel planning holds in-flight capacity once and releases it after settlement',async()=>{
+ const state={searches:1,calls:0,tokens:0},limits={calls:5,tokens:7000,searches:2};
+ const a=providerMeter(state,limits),b=providerMeter(state,limits),gate=Promise.withResolvers();
+ let started=0;
+ const queued=a.invoke(async()=>{started++;await gate.promise;return {usage:usage(411)}} ,{context,model});
+ try{
+  await assert.rejects(b.invoke(async()=>{started++;return {usage:usage(905)}},{context,model}),/limit reached/);
+  assert.equal(started,1);
+  assert.equal(state.tokens,0);
+ }finally{gate.resolve();await queued}
+ assert.equal(state.tokens,411);
+ const retry=providerMeter(state,limits);
+ await retry.invoke(async()=>({usage:usage(355)}),{context,model});
+ assert.deepEqual([state.tokens,state.calls],[766,2]);
+ assert.equal(retry.limit(),undefined);
+});
+test('provider attribution requires every component to be explicit, including nonzero charges',async()=>{
+ for(const [first,second,expected] of [[true,true,true],[true,false,false],[false,true,false]]){
+  const meter=providerMeter({searches:1,calls:0,tokens:0},{searches:4,calls:4,tokens:60000});
+  for (const billed of [first,second])
+   await meter.invoke(async()=>({usage:{...usage(12),cost:{total:0.2,totalFromProvider:billed}}}),{context,model});
+  const result=meter.finish({content:[],details:{}});
+  assert.equal(result.usage.cost.total,0.4);
+  assert.equal(!!result.usage.cost.totalFromProvider,expected);
+ }
+});
+
+async function comparison(t){
+ const root=await mkdtemp(join(tmpdir(),'scout-refresh-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const f=flow({PI_SCOUT_MAX_SEARCHES:'2'},root);f.begin();
+ const urls=['https://alpha.example/','https://beta.example/','https://third.example/'];
+ let first;
+ const cite=(i,version)=>({locator:urls[i],sha256:version.repeat(64),retrievedAt:'2026-01-01T00:00:00Z'});
+ const finding=(...citations)=>({status:'supported',claim:'PRIVATE PHRASE',citations});
+ const run=async (meter,args,open)=>{
+   await meter.invoke(async()=>({usage:usage(200)}),{context,model});
+   const {brief,status}=preserveComparison({status:'complete',brief:{question:args.question,scope:args.scope,gaps:[],
+    findings:args.refresh ? [finding(cite(0,'d')),finding(cite(1,'b'))] :
+      [finding(cite(0,'a')),finding(cite(1,'b')),finding(cite(2,'c')),finding(cite(0,'a'),cite(2,'c'))]}},open);
+   const saved=await new BriefStore(root).save('example-session',brief);
+   first??=saved;
+   f.branch.push({type:'custom',customType:'scout-worker-brief-v2',data:{reference:saved.reference,destination:await destinationIdentity(f.ctx)}});
+   return {details:{briefReference:saved.reference,researchStatus:status},content:[]};
+ };
+ const refresh={sourceUrls:urls.slice(0,2),refresh:true};
+ await f.send('compare',run,{sourceUrls:urls});
+ return {f,refresh,urls,run,first};
+}
+test('targeted refresh reopens just the earlier findings that depend on changed evidence',async t=>{
+ const {f,refresh,urls,run}=await comparison(t);
+ const newer=await f.send('compare',run,refresh);
+ assert.deepEqual(newer.details.refresh,{changed:[1,4],unchanged:[2],unavailable:[],outside:[3],semanticApproval:false});
+ assert.doesNotMatch(JSON.stringify(newer),/PRIVATE PHRASE/);
+ assert.deepEqual([newer.details.researchBudget.searches,newer.details.researchBudget.tokens],[2,400]);
+ assert.equal(newer.details.scoutUsage.calls.started,1);
+ const older=await f.send('compare',run,{sourceUrls:urls});
+ assert.equal(older.details.reusedReference,undefined);
+ assert.equal(older.details.stopped,'superseded');
+ assert.equal(f.started.length,2);
+ const latest=await f.send('compare',run,{sourceUrls:refresh.sourceUrls});
+ assert.equal(latest.details.stopped,'duplicate');assert.equal(latest.details.reusedStatus,'incomplete');
+});
+test('a missing, corrupt, revoked, mismatched or ambiguous baseline cannot trigger a paid refresh or leak a pointer',async t=>{
+ for(const fault of ['missing','corrupt','permission','scope','other','ambiguous']){
+   const {f,refresh,run,first,urls}=await comparison(t);
+   if(fault==='missing')await rm(first.path);
+   if(fault==='corrupt')await writeFile(first.path,'{}');
+   if(fault==='permission')f.branch.pop();
+   if(fault==='scope')refresh.scope='a different subject';
+   if(fault==='other')refresh.sourceUrls=['https://other.example/'];
+   if(fault==='ambiguous'){
+     await f.send('compare',run,{sourceUrls:urls.toReversed()});
+   }
+   const count=f.started.length,blocked=await f.send('compare',run,refresh);
+   assert.equal(blocked.details.stopped,'unavailable',fault);
+   assert.equal(blocked.usage,undefined);
+   assert.equal(f.started.length,count);
+   assert.doesNotMatch(JSON.stringify(blocked),/PRIVATE PHRASE|research-brief|sha256/);
+ }
+});
+
+test('permission loss during a recheck withholds the comparison without losing its charges',async t=>{
+ for(const fault of ['baseline','owner','target','steer']){
+  const {f,refresh,run}=await comparison(t);
+  const result=await f.send('compare',async(meter,args)=>{
+    const answer=await run(meter,args);
+    answer.content.push({type:'text',text:'PRIVATE PHRASE'});
+    if(fault==='baseline')f.branch.splice(1,1);
+    if(fault==='owner')f.revoke();
+    if(fault==='target')f.ctx.modelRegistry.getApiKeyAndHeaders=async()=>({ok:true,baseUrl:'https://other.invalid'});
+    if(fault==='steer')f.steer();
+    return answer;
+  },refresh);
+  assert.equal(result.details.outputWithheld,true,fault);
+  assert.equal(result.details.scoutUsage.tokens.totalTokens,200);
+  assert.equal(result.details.researchBudget.tokens,400);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE PHRASE|sha256|research-brief/);
+ }
+});
+
+test('refreshing one page leaves the other pages independently checkable within the same investigation',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'scout-disjoint-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const f=flow({PI_SCOUT_MAX_SEARCHES:'3'},root);f.begin();
+ const pages=['https://alpha.example/','https://beta.example/'];
+ const run=async(meter,args)=>{
+   const findings=args.sourceUrls.map(locator=>({status:'supported',citations:[{locator,sha256:'d'.repeat(64)}]}));
+   const saved=await new BriefStore(root).save('example-session',{question:args.question,scope:args.scope,findings,gaps:[]});
+   f.branch.push({type:'custom',customType:'scout-worker-brief-v2',data:{reference:saved.reference,destination:await destinationIdentity(f.ctx)}});
+   return {details:{briefReference:saved.reference,researchStatus:'complete'},content:[]};
+ };
+ await f.send('pages',run,{sourceUrls:pages});
+ for (const [n,url] of pages.entries()){
+   const checked=await f.send('pages',run,{sourceUrls:[url],refresh:true});
+   assert.deepEqual(checked.details.refresh?.unchanged,[n+1]);
+ }
+ assert.equal(f.started.length,3);
 });

@@ -35,7 +35,7 @@ test('native local save/read and trusted peer resolver enforce branch, destinati
   assert.match(localSources.description, /separate from scout_research worker sources/);
   assert.match(localSources.description, /empty list is valid/);
   const emptyCatalog = await invoke(local, 'research_sources', {});
-  assert.deepEqual(emptyCatalog.details, []);
+  assert.deepEqual(emptyCatalog.details.sources, []);
   assert.deepEqual(JSON.parse(emptyCatalog.content[0].text), []);
   assert.equal(emptyCatalog.isError, undefined);
   const saved = (await invoke(local,'research_brief',{question:'Fixture only',scope:'Selected sources',questions:[],doneWhen:'Return gaps',findings:[],gaps:['Unknown']})).details;

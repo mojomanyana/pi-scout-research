@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BriefStore } from '../lib/brief.mjs';
 import { prepareDirectEvidence, buildDirectBrief } from '../lib/direct-brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
-import { placeReferenceNotice } from '../lib/notice-placement.mjs';
+import { audience, guardScoutHistory } from '../lib/notice-placement.mjs';
 import { createRequest, validateSources } from '../lib/worker-protocol.mjs';
 import { runScout } from '../lib/docker-worker.mjs';
 import { braveDiscovery, braveOrder } from '../lib/brave-discovery.mjs';
@@ -17,6 +17,7 @@ import { scoutStatus } from './status.ts';
 import { bindTaskDispatch, finishTaskDispatch, type CleanupState, type DispatchReceipt } from './task-dispatch.ts';
 import { bindTaskHistory } from './task-history.ts';
 import { configuredResearchLimits, researchQueue } from './research-control.mjs';
+import { preserveComparison } from './refresh.mjs';
 import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 import { chooseResearchModel } from '../lib/research-model.mjs';
@@ -59,13 +60,14 @@ export default function scoutWorker(pi: ExtensionAPI) {
     parameters: Type.Object({
       question: Type.String({ minLength: 1, maxLength: 4000 }),
       scope: Type.String({ minLength: 1, maxLength: 4000 }),
+      refresh: Type.Optional(Type.Boolean({ description: 'Recheck only named URLs from the same question and scope in this investigation. Requires an accessible original brief. Costs one search.' })),
       sourceUrls: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 6, uniqueItems: true,
         description: 'Known exact public HTTPS source URLs; no credentials or fragments. Public mode only. These are retrieval targets, not proof of official ownership or evidence already checked.' })),
     }, { additionalProperties: false }),
     async execute(_id, args, signal, update, ctx) {
       const owner = captureOwner(ctx);
       return schedule({ ctx, owner, args, signal, update, briefRoot: briefs.root }, run);
-      async function run(meter: any) {
+      async function run(meter: any, openComparison: boolean) {
         if (cleanupBlocked) throw new Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
         const ecoCfg = loadEcosystemConfig(process.env);
         busy = true;
@@ -86,7 +88,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
         let reservation: DispatchReceipt | undefined;
         let cleanup: CleanupState = 'not-started';
         let requestId: string | undefined;
-        let phase = 'setup';
+        let phase = 'setup', scoutAudience: string | undefined;
         try {
           await record(_id, 'worker-brief', 'observed', 'Research worker requested.');
           signal?.throwIfAborted();
@@ -95,6 +97,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           observe(ctx, 'running', ['Preparing isolated research worker.']);
           const fencingCtx = ctx.model ? ctx : effectiveCtx;
           const destination = await destinationIdentity(fencingCtx);
+          scoutAudience = audience(destination);
           const researchDestination = selectedModel === fencingCtx.model ? destination : await destinationIdentity(effectiveCtx);
           let sources = [];
           if (process.env.PI_SCOUT_CATALOG) {
@@ -169,7 +172,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
               if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
               const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
               if (!answerText) throw scoutFailure('ANSWER_MISSING');
-              const { brief: directBrief, status } = buildDirectBrief(evidence, answerText);
+              const { brief: directBrief, status } = preserveComparison(buildDirectBrief(evidence, answerText), openComparison);
               const incomplete = status === 'incomplete';
               const cited = directBrief.findings.filter(f => f.status === 'supported');
               const summary = [
@@ -197,6 +200,8 @@ export default function scoutWorker(pi: ExtensionAPI) {
                 mode: 'direct-urls',
                 savedAt: new Date().toISOString(),
                 researchStatus: status,
+                counts: { cited: cited.length, unverified: directBrief.findings.length - cited.length,
+                  gaps: directBrief.gaps.length, conflicts: 0 },
               };
               pi.appendEntry('scout-worker-brief-v2', directRetained);
               if (workspace) await rememberWorkspaceBrief(briefs.root, workspace, { ...directRetained, kind: 'worker' }, { authorize: owner.current }).catch(() => false);
@@ -268,6 +273,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           }
           cleanup = 'settled';
           if (!completed.result?.brief) throw Object.assign(scoutFailure('RESULT_INVALID'), { runtime: completed.runtime });
+          completed.result = preserveComparison(completed.result, openComparison);
           let saved;
           try { saved = await briefs.save(owner.sessionId, completed.result.brief); }
           catch { throw Object.assign(scoutFailure('BRIEF_STORAGE_FAILED'), { runtime: completed.runtime }); }
@@ -353,7 +359,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           try { pi.appendEntry('scout-worker-failure-v1', failure); retained = true; }
           catch { /* A session-write error must not hide the original failure. */ }
           observe(ctx, cleanupBlocked ? 'unknown' : 'failed', [failure.summary, failure.nextStep]);
-          return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.` }], details: { failure, retained } };
+          return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.` }], details: { failure, retained, scoutAudience } };
         } finally {
           try { await finishTaskDispatch(reservation, cleanup); }
           finally { busy = false; if (owner.current()) observe.sync(); }
@@ -361,6 +367,5 @@ export default function scoutWorker(pi: ExtensionAPI) {
       }
     },
   });
-  pi.on('context', async (event, ctx) =>
-    placeReferenceNotice(event.messages, ctx.sessionManager.getBranch(), 'worker'));
+  guardScoutHistory(pi, 'worker');
 }

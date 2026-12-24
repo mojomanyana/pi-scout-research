@@ -27,12 +27,13 @@ function harness(env = {}) {
   return {send,order,next:()=>id++,peak:()=>peak};
 }
 
-test('parallel submissions settle serially, reuse one exact question and reset on new user',async()=>{
+test('parallel submissions settle serially, reject unverifiable duplicates and reset on new user',async()=>{
   const h=harness({PI_SCOUT_MAX_SEARCHES:'4'});
   const out=await Promise.all(['a','b','b','c','d','e'].map(q=>h.send(q)));
   assert.equal(h.peak(),1);
   assert.deepEqual(h.order,['a','b','c','d']);
-  assert.equal(out[2].details.stopped,'duplicate');
+  assert.equal(out[2].details.stopped,'unavailable');
+  assert.equal(out[2].details.reusedReference,undefined);
   assert.equal(out[2].usage,undefined);
   assert.equal(out[5].details.stopped,'searches');
   h.next();

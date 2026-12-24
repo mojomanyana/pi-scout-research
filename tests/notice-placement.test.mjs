@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { briefReference, referenceNotice } from '../lib/brief-reference.mjs';
-import { placeReferenceNotice } from '../lib/notice-placement.mjs';
+import { briefReference, referenceNotice, destinationIdentity } from '../lib/brief-reference.mjs';
+import { placeReferenceNotice, audience, guardScoutHistory } from '../lib/notice-placement.mjs';
 
 // Synthetic Pi context messages and branch entries; no SDK, model, Docker or brief file is involved.
 const first = briefReference('owner', 'a'.repeat(64), 100), second = briefReference('owner', 'b'.repeat(64), 120);
@@ -90,12 +90,11 @@ test('without the originating result the notice leads after summaries and stays 
   assert.equal(place([], entries)[0].timestamp, 0);
   // A summary later in the conversation is not a leading message.
   assert.equal(position(place([user('Start'), assistant(), branch, user('Continue')], entries)), 0);
-  // A newest legacy entry has no exact reference to locate, even when a result on the branch carries one.
+  // An unsupported record cannot move the latest valid reference or insert a new prompt.
   for (const kind of ['worker', 'local']) {
     const legacy = [entry(kind, first), { type: 'custom', customType: `${KINDS[kind].entry}-v1`, data: { brief: {}, sha256: first.sha256 } }];
-    const restored = place([summary, user('Research this'), assistant(['save', KINDS[kind].tool]), saved(kind, first)], legacy, kind);
-    assert.equal(position(restored, kind), 1);
-    assert.match(restored[1].content, /^Legacy Scout brief/);
+    const messages=[summary, user('Research this'), assistant(['save', KINDS[kind].tool]), saved(kind, first)];
+    assert.deepEqual(place(messages,legacy,kind),place(messages,legacy.slice(0,1),kind));
   }
 });
 
@@ -178,4 +177,93 @@ test('only the saving tool\'s own result shapes anchor the notice, including inc
   assert.equal(position(place(turn('research_brief', KINDS.local.details(first)), [entry('local', first)], 'local'), 'local'), 3);
   assert.equal(position(place([{ role: 'custom', customType: 'other', content: 'x', display: true, timestamp: 1, toolName: 'scout_research',
     details: KINDS.worker.details(first) }, user('Continue')], entries)), 0, 'Only tool results anchor');
+});
+
+test('history requires the exact Scout destination and current grant, including a change during lookup', async () => {
+  const handlers = new Map(), pi = { on(key, fn) { if (!handlers.has(key)) handlers.set(key, []); handlers.get(key).push(fn); } };
+  for (const scope of ['local', 'worker', 'reader']) guardScoutHistory(pi, scope);
+  const fire = (event, value = {}) => { for (const f of handlers.get(event)) f(value); };
+  fire('session_start');
+  const model = { provider: 'fixture', api: 'local', id: 'one', baseUrl: 'https://one.invalid' };
+  let branch = [], calls = 0, auth = async () => ({ ok: true });
+  const ctx = { model, modelRegistry: { getApiKeyAndHeaders: () => { calls++; return auth(); } },
+    sessionManager: { getBranch: () => branch } };
+  const apply = async messages => {
+    for (const fn of handlers.get('context')) messages = (await fn({ messages }, ctx))?.messages ?? messages;
+    return messages;
+  };
+  const ordinary = [user('Keep this instruction.'), assistant(['0','read'])];
+  assert.equal(await apply(ordinary), ordinary);
+  assert.equal(calls, 0);
+  const destination = await destinationIdentity(ctx);
+  const target = audience(destination);
+  const granted = [entry('worker', first, {destination}), entry('local', second, {destination})];
+  branch = granted;
+  const cases = [
+    ['scout_research', { briefReference: first }],
+    ['scout_research', { reusedReference: first, stopped: 'duplicate' }],
+    ['research_brief', {reference: second}],
+    ['scout_brief_read', {reference: second, excerpt: 'SENSITIVE'}],
+    ['research_sources', {scoutAudience: target}],
+    ['research_read', {scoutAudience: target}],
+    ['scout_research', {scoutAudience: target, failure: true}],
+  ];
+  const messages = [ordinary[0]];
+  for (const [i, [name, details]] of cases.entries()) {
+    const req = assistant(['call'+i,name], ['other'+i,'read']);
+    req.content[0].arguments = {query:'SENSITIVE request'};
+    req.content[1].arguments = {path:'keep.txt'};
+    const result = toolResult('call'+i, name, details, !!details.failure);
+    result.content[0].text = 'SENSITIVE result';
+    result.nestedCalls = [{output:'SENSITIVE nested'}];
+    result.structuredContent = 'SENSITIVE structured';
+    messages.push(req, result, toolResult('other'+i, 'read', {}));
+  }
+  const original = structuredClone(messages);
+  const assertHidden = (list, expected=messages.length) => {
+    assert.doesNotMatch(JSON.stringify(list), /SENSITIVE|[a-f0-9]{64}|scout-worker-context|scout-brief-context/);
+    assert.equal(list[0], messages[0]);
+    assert.equal(list.length, expected);
+    for (let i=1;i<list.length;i+=3) {
+      assert.deepEqual(list[i].content[0].arguments,{});
+      assert.equal(list[i].content[1], messages[i].content[1]);
+      assert.equal(list[i+2],messages[i+2]);
+    }
+  };
+  calls = 0;
+  const permitted = await apply(messages);
+  assert.equal(calls, 1);
+  assert.equal(permitted.filter(m => m.content?.[0]?.text === 'SENSITIVE result').length,cases.length);
+  assert.equal(permitted.filter(m => m.content?.[0]?.arguments?.query).length,cases.length);
+  ctx.model = {...model,id:'other'};
+  assertHidden(await apply(messages));
+  ctx.model = model;
+  auth = async () => ({ok:true,baseUrl:'https://different.invalid'});
+  assertHidden(await apply(messages));
+  auth = async () => {throw Error('unavailable');};
+  assertHidden(await apply(messages));
+  auth = async () => {fire('model_select');return {ok:true};};
+  assertHidden(await apply(messages));
+  auth = async () => ({ok:true});
+  branch=[];
+  assertHidden(await apply(messages.slice(0,13)), 13);
+  branch=granted;
+  const old = assistant(['call0','scout_research']);
+  old.content[0].arguments = {question:'orphan'};
+  const reused = await apply([old, ...messages]);
+  assert.doesNotMatch(JSON.stringify(reused), /orphan/);
+  assert.deepEqual(messages, original);
+  const compact = {messagesToSummarize: messages, turnPrefixMessages:messages};
+  fire('session_before_compact',{preparation:compact});
+  assertHidden(compact.messagesToSummarize);
+  assertHidden(compact.turnPrefixMessages);
+  const saved = messages.map(message => ({type:'message',message}));
+  const tree = {userWantsSummary:true, entriesToSummarize:saved.slice()};
+  fire('session_before_tree',{preparation:tree});
+  assertHidden(tree.entriesToSummarize.map(e=>e.message));
+  assert.deepEqual(saved.map(e=>e.message),original);
+  for(const event of ['session_before_compact','session_before_tree']) {
+    const preparation = event==='session_before_tree' ? {userWantsSummary:true,entriesToSummarize:Object.freeze(saved)} : Object.freeze({messagesToSummarize:messages,turnPrefixMessages:[]});
+    assert.deepEqual(handlers.get(event).map(fn => fn({preparation})).filter(Boolean), [{cancel:true}]);
+  }
 });

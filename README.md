@@ -29,7 +29,7 @@ If Docker is closed or unavailable and you supply explicit `sourceUrls` (officia
 
 Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (2 MiB / 15s limit, no cookies). Open-ended web search still requires Docker isolation.
 
-In direct mode Scout asks the model to select exact, short lines from the displayed passages.
+In direct mode Scout asks the model to select exact, short lines from the displayed passages. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
 The quoted text becomes the finding. Free-form responses stay unverified in the private brief.
 An unavailable page, a different release in the supplied URL, a prompt limit or an unresolved gap
 keeps the record incomplete. With usable extracts Scout returns a partial result. With no verified
@@ -89,7 +89,9 @@ Scout reports cleanup for workers it starts. Daddy manages delegation and cleanu
 
 Scout runs one search at a time. Up to 16 more can wait in order. Cancellation, a changed session or a changed active question can cancel queued work. Once Scout has saved evidence, repeating the exact question, scope and ordered URL list in the same request directs Pi back to the earlier brief.
 
-Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. Changed or missing evidence requires a fresh, admitted search. A repeated reference retains its earlier coverage and carries no new approval.
+Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. A changed, missing or unauthorized brief leaves the comparison open. Scout withholds its contents and avoids a silent paid retry. A fresh investigation can gather new evidence. A repeated reference retains its earlier coverage and carries no new approval.
+
+To recheck evidence in the same investigation, Scout can set `refresh` with the original question, scope and only the affected URLs. It must find one accessible baseline. The normal search, call and token limits still apply. A refresh reports which earlier findings depend on changed, unchanged or unavailable passages and which it did not inspect. A partial recheck or an unresolved earlier comparison stays incomplete in saved briefs, repeats and handoffs. The reminder contains no earlier source text. A matching passage alone says nothing about whether the original conclusion is correct.
 
 Each loaded Scout extension shares these defaults across an active investigation on the current branch. Steering while Pi is still working keeps its original allowance. A fresh user request after Pi settles receives a fresh allowance.
 
@@ -230,10 +232,15 @@ through `scout:resolve:v1`, with current owner/destination checks and an explici
 in-process authorization callback for cross-session disclosure. A model cannot
 provide that callback. No Bookie, Daddy or Principal installation is required.
 
-Older briefs remain unchanged; their legacy bodies are no longer automatically
-restored. They require explicit inspection before reuse because they do not
-carry the new destination binding. This does not remove earlier tool messages,
-assistant prose or compaction summaries from Pi history.
+Scout also checks model history on each request. A change of model, provider
+or effective endpoint hides earlier Scout results, arguments and notices.
+A branch must still contain a matching permission for a saved brief. Pi can
+summarize the surrounding conversation while Scout leaves tool inputs and
+evidence out of both compaction and branch summaries. An approved destination
+can request the exact excerpt again. The original session stays on disk.
+This filter covers Scout tools. It cannot remove text quoted in an ordinary
+message or a summary already saved. Start a fresh task for older work without
+current evidence.
 
 When Daddy is present, Scout contributes observed worker and retained-brief
 status to its terminal dashboard, including whether retained research is incomplete.

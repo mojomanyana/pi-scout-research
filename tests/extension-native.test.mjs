@@ -152,6 +152,8 @@ test('direct HTTPS reports source, provider and answer failures before publishin
   assert.equal(success.details.mode,'direct-urls');
   assert.match(success.content[0].text,/Fixture evidence/);
   assert.equal(success.details.researchStatus, 'complete');
+  assert.deepEqual(fx.entries.at(-1).data.counts, { cited: 1, unverified: 0, gaps: 0, conflicts: 0 });
+  assert.doesNotMatch(JSON.stringify(fx.entries.at(-1)), /Fixture evidence/);
   fetchOk = false;
   const before = calls;
   assert.equal((await run()).details.failure.code,'SOURCE_FETCH_FAILED');
@@ -166,7 +168,7 @@ test('Scout extension loads through the selected native Pi SDK and exposes quest
   const extension = loaded.extensions[0];
   assert.deepEqual([...extension.tools.keys()], ['scout_research']);
   const schema = extension.tools.get('scout_research').definition.parameters;
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'scope', 'sourceUrls']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'refresh', 'scope', 'sourceUrls']);
   assert.equal(schema.additionalProperties, false);
   assert.equal(extension.handlers.get('context').length, 1);
 });
@@ -255,7 +257,8 @@ test('native-loaded extension captures model, forwards only worker context, save
   });
   const calls = [];
   const ctx = { model, privateParentTranscript: 'must-not-be-forwarded',
-    modelRegistry: { streamSimple: (...args) => { calls.push(args); return { result: async () => ({ stopReason: 'stop' }) }; } },
+    modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }),
+      streamSimple: (...args) => { calls.push(args); return { result: async () => ({ stopReason: 'stop' }) }; } },
     sessionManager: { getSessionId: () => 'fixture-session', getBranch: () => fx.entries } };
   const signal = new AbortController().signal;
   const cancelled = new AbortController();
@@ -401,7 +404,8 @@ test('a changed effective model destination withholds completed worker output bu
   const [hook] = fx.extension.handlers.get('context');
   const placed = await hook({ messages: [{ role: 'toolResult', toolCallId: 'one', toolName: 'scout_research', ...result },
     { role: 'assistant', content: [] }] }, ctx);
-  assert.equal(placed.messages[1].customType, 'scout-worker-context', 'A withheld result still returns the reference its notice follows');
+  assert.equal(placed.messages.some(m => m.customType === 'scout-worker-context'), false);
+  assert.ok(!JSON.stringify(placed).includes(fx.entries[0].data.reference.sha256));
 });
 
 test('unsettled setup prevents duplicate builds or worker launches in the same session', enabled, async t => {
@@ -505,12 +509,13 @@ test('native Pi tool execution preserves failure status and a bounded session re
 });
 
 test('session and branch changes during failure cannot append or publish diagnostics to the new owner', enabled, async t => {
-  for (const event of ['session_start', 'session_switch', 'session_fork', 'session_tree']) {
+  for (const reason of ['startup', 'new', 'resume', 'fork', 'reload', 'tree']) {
+    const event = reason === 'tree' ? 'session_tree' : 'session_start';
     let fx, ctx, sessionId = 'old-owner';
     const publications = [];
     fx = await fixture(t, async () => {
-      if (event === 'session_switch') sessionId = 'new-owner';
-      for (const handler of fx.extension.handlers.get(event)) await handler({type:event,reason:'resume'}, ctx);
+      if (reason === 'new') sessionId = 'new-owner';
+      for (const handler of fx.extension.handlers.get(event)) await handler({type:event,reason}, ctx);
       publications.length = 0;
       throw Object.assign(new Error('Private failure content'), { code: 'SOURCE_FETCH_FAILED', runtime: { cleanup: { confirmed: true } } });
     });
