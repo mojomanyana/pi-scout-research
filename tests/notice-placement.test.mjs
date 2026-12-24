@@ -183,6 +183,7 @@ test('history requires the exact Scout destination and current grant, including 
   const handlers = new Map(), pi = { on(key, fn) { if (!handlers.has(key)) handlers.set(key, []); handlers.get(key).push(fn); } };
   for (const scope of ['local', 'worker', 'reader']) guardScoutHistory(pi, scope);
   const fire = (event, value = {}) => { for (const f of handlers.get(event)) f(value); };
+  fire('session_start');
   const model = { provider: 'fixture', api: 'local', id: 'one', baseUrl: 'https://one.invalid' };
   let branch = [], calls = 0, auth = async () => ({ ok: true });
   const ctx = { model, modelRegistry: { getApiKeyAndHeaders: () => { calls++; return auth(); } },
@@ -219,17 +220,19 @@ test('history requires the exact Scout destination and current grant, including 
     messages.push(req, result, toolResult('other'+i, 'read', {}));
   }
   const original = structuredClone(messages);
-  const assertHidden = list => {
+  const assertHidden = (list, expected=messages.length) => {
     assert.doesNotMatch(JSON.stringify(list), /SENSITIVE|[a-f0-9]{64}|scout-worker-context|scout-brief-context/);
     assert.equal(list[0], messages[0]);
-    assert.ok(list.length===messages.length || list.length===13);
+    assert.equal(list.length, expected);
     for (let i=1;i<list.length;i+=3) {
       assert.deepEqual(list[i].content[0].arguments,{});
       assert.equal(list[i].content[1], messages[i].content[1]);
       assert.equal(list[i+2],messages[i+2]);
     }
   };
+  calls = 0;
   const permitted = await apply(messages);
+  assert.equal(calls, 1);
   assert.equal(permitted.filter(m => m.content?.[0]?.text === 'SENSITIVE result').length,cases.length);
   assert.equal(permitted.filter(m => m.content?.[0]?.arguments?.query).length,cases.length);
   ctx.model = {...model,id:'other'};
@@ -243,7 +246,7 @@ test('history requires the exact Scout destination and current grant, including 
   assertHidden(await apply(messages));
   auth = async () => ({ok:true});
   branch=[];
-  assertHidden(await apply(messages.slice(0,13)));
+  assertHidden(await apply(messages.slice(0,13)), 13);
   branch=granted;
   const old = assistant(['call0','scout_research']);
   old.content[0].arguments = {question:'orphan'};
@@ -261,6 +264,6 @@ test('history requires the exact Scout destination and current grant, including 
   assert.deepEqual(saved.map(e=>e.message),original);
   for(const event of ['session_before_compact','session_before_tree']) {
     const preparation = event==='session_before_tree' ? {userWantsSummary:true,entriesToSummarize:Object.freeze(saved)} : Object.freeze({messagesToSummarize:messages,turnPrefixMessages:[]});
-    for (const fn of handlers.get(event)) assert.deepEqual(fn({preparation}),{cancel:true});
+    assert.deepEqual(handlers.get(event).map(fn => fn({preparation})).filter(Boolean), [{cancel:true}]);
   }
 });
