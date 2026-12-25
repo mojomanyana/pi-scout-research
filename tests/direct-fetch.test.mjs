@@ -61,3 +61,22 @@ test('hidden markup cannot become a standalone quote', () => {
     '<template>unpublished</template><div>Tags &lt;i&gt; stay literal.</div>';
   assert.deepEqual(stripHtmlToText(html).split(/\n+/), ['Do not send.', 'Tags <i> stay literal.']);
 });
+
+test('only transient gateway failures receive one retry on the original deadline', async () => {
+  for (const status of [502, 504, 403, 429]) {
+    let calls = 0;
+    let firstSignal;
+    const [page] = await fetchPublicOfficialPages({
+      question: 'Example', scope: 'Documentation',
+      sourceUrls: ['https://example.org/guide'],
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: async (_url, { signal }) => {
+        if (++calls === 1) firstSignal = signal;
+        else assert.equal(firstSignal, signal);
+        return new Response('Unavailable', { status });
+      },
+    });
+    assert.equal(calls, [502, 504].includes(status) ? 2 : 1);
+    assert.equal(page.error, 'HTTP ' + status);
+  }
+});
