@@ -91,7 +91,7 @@ export { workspaceIdentity }; export const rememberWorkspaceBrief = async (...ar
   const status = await readFile(join(root, 'extension', 'status.ts'), 'utf8');
   await writeFile(join(root, 'extension', 'status.ts'), status.replace('../lib/worker-setup.mjs', '../lib/fixture-probe.mjs'));
   await writeFile(join(root, 'lib', 'fixture-probe.mjs'), `export const probeLocalDocker = async () => globalThis[Symbol.for(${JSON.stringify(`${key}-probe`)})]();\n`);
-  const settings = { PI_SCOUT_WORKER_IMAGE: `sha256:${'1'.repeat(64)}`, PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined };
+  const settings = { PI_CODING_AGENT_DIR: join(root, 'agent'), PI_SCOUT_MODEL: 'session', PI_SCOUT_THINKING: 'auto', PI_SCOUT_WORKER_IMAGE: `sha256:${'1'.repeat(64)}`, PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined };
   const old = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(settings)) value === undefined ? delete process.env[key] : process.env[key] = value;
   t.after(() => { for (const [key, value] of Object.entries(old)) value === undefined ? delete process.env[key] : process.env[key] = value; });
@@ -251,7 +251,7 @@ test('partial retention does not expose evidence after an owner or model-destina
 });
 
 test('a clean page recheck cannot erase earlier dissent or claim coverage of the other pages', enabled, async t => {
-  for (const scenario of ['dissent', 'subset', 'all']) {
+  for (const scenario of ['dissent', 'subset', 'all', 'same snapshot', 'new snapshot']) {
     let calls = 0;
     const fx = await fixture(t, async ({ request }) => {
       const reply = partialResult(request);
@@ -265,6 +265,11 @@ test('a clean page recheck cannot erase earlier dissent or claim coverage of the
         citations: [{ locator, sourceId: 'source-' + i, sha256: 'a'.repeat(64), start: 1, end: 1,
           quote: 'Always use a label.', retrievedAt: '2026-01-02T00:00:00Z' }],
       }));
+      if (!first) {
+        const [citation] = reply.result.brief.findings[0].citations;
+        if (scenario === 'same snapshot') Object.assign(citation, {start: 2, end: 2, quote: 'Another line.'});
+        if (scenario === 'new snapshot') citation.sha256 = 'b'.repeat(64);
+      }
       return reply;
     });
     fx.entries.push({ type: 'message', id: 'one', message: { role: 'user' } });
@@ -277,7 +282,9 @@ test('a clean page recheck cannot erase earlier dissent or claim coverage of the
     await check(urls);
     const answer = await check(pages, true);
     const status = scenario === 'all' ? 'complete' : 'incomplete';
-    assert.deepEqual(answer.details.refresh?.unchanged, pages.map((_, i) => i + 1));
+    const changed = scenario.endsWith('snapshot');
+    assert.deepEqual(answer.details.refresh?.unchanged, changed ? [2] : pages.map((_, i) => i + 1));
+    assert.deepEqual(answer.details.refresh?.changed, changed ? [1] : []);
     const saved = JSON.parse(await readFile(answer.details.briefPath, 'utf8'));
     const latest = fx.entries.at(-1);
     const repeated = await check(pages);

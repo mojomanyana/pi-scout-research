@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createResearch } from '../worker/research.mjs';
-import { suppliedModelBudget } from '../lib/supplied-passages.mjs';
+import { selectPassages, suppliedModelBudget, workerPassages } from '../lib/supplied-passages.mjs';
 import { createRequest, validateResult } from '../lib/worker-protocol.mjs';
 
 const good = 'https://docs.example/v26.7.0/manual';
@@ -207,4 +207,25 @@ test('the worker counts every supplied comparison page and the host rejects an e
  assert.throws(()=>validateResult({...fake,requestId:request.requestId},request),/status/);
  const complete=await invoke('research_brief',brief([first,second]));
  assert.equal(complete.details.status,'complete'); // coverage alone, independent of factual agreement
+});
+
+test('a brief exception competes for one passage without losing the top three or growing the budget',()=>{
+  const request='Compare parcel labels, delivery routes, processing and shipping. Are labels required on all routes?';
+  const section=(line)=>line+'\n'+'Plain filling.\n'.repeat(77);
+  const text=Array.from({length:6},(_,i)=>section('Parcel labels delivery routes processing shipping '+i)).join('')+
+    section('Unrelated.')+section('No labels. Monday delivery only.')+section('Unrelated.');
+  const ordinary=text.replace('No labels.', 'By labels.');
+  const plain=request.replace('Compare','List');
+  assert.deepEqual(selectPassages(text,plain),selectPassages(ordinary,plain));
+  const top=selectPassages(ordinary,request).slice(0,3).map(p=>p.offset);
+  for(const rows of [selectPassages(text,request),workerPassages(text,request).passages]){
+    assert.equal(rows.length,4);
+    assert.ok(top.every(offset=>rows.some(p=>p.offset===offset)));
+    assert.ok(rows.some(p=>p.text.includes('No labels. Monday delivery only.')));
+    assert.ok(rows.every(p=>text.slice(p.offset,p.offset+p.text.length)===p.text&&p.text.length<=1560));
+  }
+  for(const unrelated of ['No refunds.','No labelsExtra.','No processing.','No label.']){
+    const other=text.replace('No labels.',unrelated);
+    assert.deepEqual(selectPassages(other,request).map(p=>p.offset),selectPassages(ordinary,request).map(p=>p.offset));
+  }
 });

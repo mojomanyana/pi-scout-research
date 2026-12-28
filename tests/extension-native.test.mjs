@@ -168,7 +168,9 @@ test('Scout extension loads through the selected native Pi SDK and exposes quest
   const extension = loaded.extensions[0];
   assert.deepEqual([...extension.tools.keys()], ['scout_research']);
   const schema = extension.tools.get('scout_research').definition.parameters;
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'refresh', 'scope', 'sourceUrls']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['question', 'refresh', 'refreshFrom', 'scope', 'sourceUrls']);
+  assert.deepEqual(schema.required, ['question','scope']);
+  assert.equal(schema.properties.refreshFrom.pattern, '^sha256:[a-f0-9]{64}$');
   assert.equal(schema.additionalProperties, false);
   assert.equal(extension.handlers.get('context').length, 1);
 });
@@ -790,6 +792,8 @@ test('a resolved worker with unfinished cleanup or callbacks cannot save a brief
     {cleanup:{confirmed:true},modelCallbackSettled:false},
     {cleanup:{confirmed:true},discoveryCallbackSettled:false},
     {cleanup:{confirmed:true},modelCallbackSettled:'yes'},
+    {cleanup:{confirmed:true},commands:[{drained:false}]},
+    {cleanup:{confirmed:true},commands:[{}]},
   ]) {
     let launches = 0;
     const fx = await fixture(t, async () => {
@@ -869,4 +873,42 @@ test('the dashboard probe and the worker share saved Scout limits', enabled, asy
   assert.equal(response.details.stopped, 'searches');
   assert.equal(response.details.workerStarted, false);
   assert.deepEqual(response.details.researchBudget.limits, reports[0]);
+});
+
+test('confirmed cleanup reaches the task before Scout publishes a brief and repeated calls carry the same opaque identity', enabled, async t => {
+  const events=[],keys=[];
+  const fx=await fixture(t, async()=>({
+    result:{answer:'Sample',status:'incomplete',brief:{version:1,question:'Example',scope:'Fixture',questions:[],doneWhen:'Report',findings:[],gaps:['Missing example']}},
+    runtime:{cleanup:{confirmed:true},commands:[{drained:true}]}
+  }),undefined,{PI_SCOUT_WORKER_MODE:'public'});
+  fx.bus.on('pi.task-dispatch.v1.bind', b=>b.accept(async request=>{
+    keys.push(request.scoutKey);
+    return {signal:new AbortController().signal,finish:state=>events.push(state)};
+  }));
+  const record=fx.runtime.appendEntry;
+  fx.runtime.appendEntry=(type,data)=>{events.push(type);record(type,data)};
+  const ctx={cwd:fx.root,model,sessionManager:{getSessionId:()=> 'sample',getBranch:()=>fx.entries}};
+  const invoke=(id,sourceUrls)=>fx.tool.execute(id,{question:'Example',scope:'Fixture',sourceUrls},new AbortController().signal,undefined,ctx);
+  const urls=['https://example.org/b','https://example.org/a'];
+  const one=await invoke('a',urls);
+  assert.ok(one.details.briefReference,one.content[0].text.slice(0,120));
+  assert.deepEqual(events.slice(0,2),['settled','scout-worker-brief-v2']);
+  assert.equal(events.filter(v=>v==='settled').length,1);
+  await invoke('b',[...urls].reverse());
+  assert.match(keys[0],/^[a-f0-9]{64}$/);
+  assert.equal(keys.length,2);
+  assert.equal(keys[0],keys[1]);
+});
+
+test('no client means no worker, while an unsettled setup keeps its reservation', enabled, async t=>{
+ for(const [code,state] of [['DOCKER_MISSING','not-started'],['SETUP_UNSETTLED','unknown']]){
+   const fx=await fixture(t,()=>assert.fail('unexpected launch'),async()=>{throw Object.assign(Error('setup'),{code})});
+   const receipts=[];
+   fx.bus.on('pi.task-dispatch.v1.bind',b=>b.accept(async()=>({signal:new AbortController().signal,finish:v=>receipts.push(v)})));
+   const ctx={cwd:fx.root,model,sessionManager:{getSessionId:()=> 'test',getBranch:()=>fx.entries}};
+   const res=await fx.tool.execute('sample',{question:'Check display',scope:'Fixture'},new AbortController().signal,undefined,ctx);
+   assert.equal(res.isError,true);
+   assert.deepEqual(receipts,[state]);
+   assert.equal(res.details.failure.furtherWorkBlocked,state==='unknown');
+ }
 });

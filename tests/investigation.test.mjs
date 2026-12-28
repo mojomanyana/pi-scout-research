@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { digest } from '../lib/catalog.mjs';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { researchQueue, providerMeter } from '../extension/research-control.mjs';
-import { preserveComparison } from '../extension/refresh.mjs';
+import { compareSources, preserveComparison } from '../extension/refresh.mjs';
 import { BriefStore } from '../lib/brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 
@@ -15,6 +16,7 @@ const context={messages:[{role:'user',content:'example'.repeat(200)}]};
 function flow(env={},root){
  let generation=0, next=0,current=true;
  const branch=[],pi=new EventEmitter(),started=[],schedule=researchQueue(pi);
+ pi.events=new EventEmitter();
  const ctx={model:{...model},cwd:'/work',modelRegistry:{getApiKeyAndHeaders:async()=>({ok:true})},sessionManager:{getBranch:()=>branch}};
  const steer=()=>branch.push({id:'m'+(++next),type:'message',message:{role:'user'}});
  function begin(){steer();pi.emit('agent_start',{},ctx);}
@@ -27,7 +29,7 @@ function flow(env={},root){
     await meter.invoke(async()=>({usage:usage(875)}));return {content:[],details:{}};
    });
  }
- return {ctx,branch,started,begin,end,steer,send,revoke:()=>{current=false},switch:()=>{generation++;branch.length=0;steer()}};
+ return {pi,ctx,branch,started,begin,end,steer,send,revoke:()=>{current=false},switch:()=>{generation++;branch.length=0;steer()}};
 }
 
 test('steering in a running investigation cannot refresh limits; a settled new question gets its allowance',async()=>{
@@ -158,7 +160,7 @@ async function comparison(t){
  const f=flow({PI_SCOUT_MAX_SEARCHES:'2'},root);f.begin();
  const urls=['https://alpha.example/','https://beta.example/','https://third.example/'];
  let first;
- const cite=(i,version)=>({locator:urls[i],sha256:version.repeat(64),retrievedAt:'2026-01-01T00:00:00Z'});
+ const cite=(i,version)=>({locator:urls[i],sha256:version.repeat(64),start:1,end:1,quote:'one line',retrievedAt:'2026-01-01T00:00:00Z'});
  const finding=(...citations)=>({status:'supported',claim:'PRIVATE PHRASE',citations});
  const run=async (meter,args,open)=>{
    await meter.invoke(async()=>({usage:usage(200)}),{context,model});
@@ -174,6 +176,76 @@ async function comparison(t){
  await f.send('compare',run,{sourceUrls:urls});
  return {f,refresh,urls,run,first};
 }
+
+async function fromBookie(t) {
+ const { f, refresh, run, first } = await comparison(t);
+ f.end();f.switch();f.begin();
+ f.ctx.sessionManager.getSessionId=()=> 'example-session';
+ f.ctx.cwd=process.cwd();
+ const id='sha256:'+'7'.repeat(64);
+ const body={...JSON.parse(await readFile(first.path,'utf8')),version:1,gaps:['EARLIER GAP']};
+ const flags={};
+ f.pi.events.on('principal:work-view:v1', req=>{
+  if (req.researchRegistration!==id || flags.noOwner) return;
+  req.reply(async()=>!flags.held);
+  if(flags.duplicate)req.reply(async()=>true);
+ });
+ f.pi.events.on('bookie:resolve:v1',req=>{
+  const {version,sessionId,cwd,requestId}=req;
+  assert.deepEqual(req.reference,{kind:'producer',registrationId:id,part:'brief'});
+  assert.ok(!('authorizeBody' in req));
+  const excerpt=JSON.stringify(body);
+  const source={kind:'bookie-producer',registrationId:id,part:'brief',producer:'pi-scout-research',approval:false,
+    bytes:Buffer.byteLength(excerpt),sourceHash:digest(excerpt),...flags.source};
+  req.reply({version,sessionId,cwd,requestId,ok:!flags.denied,
+    result:{status:'resolved',references:[source],excerpt,untrusted:true,complete:true,offset:0,nextOffset:null,truncated:false,...flags.result},
+    assertCurrent:async()=>{if(flags.revoked)throw Error('access was withdrawn');},...flags.reply});
+ });
+ return {f,flags,run,body,refresh:{...refresh,refreshFrom:id}};
+}
+test('one explicit Bookie recheck crosses restart without sending history, repeating the charge or closing a gap',async t=>{
+ const {f,refresh,run}=await fromBookie(t);
+ const r=await f.send('compare',run,refresh);
+ assert.deepEqual(r.details.refresh,{changed:[1,4],unchanged:[2],unavailable:[],outside:[3],semanticApproval:false});
+ assert.equal(r.details.researchStatus,'incomplete');
+ assert.equal(r.details.researchBudget.searches,1);
+ assert.equal(r.details.researchBudget.calls,1);
+ assert.doesNotMatch(JSON.stringify(r),/PRIVATE PHRASE|EARLIER GAP|sha256:777/);
+ assert.equal((await f.send('compare',run,refresh)).details.stopped,'superseded');
+ assert.equal((await f.send('compare',run,{sourceUrls:refresh.sourceUrls})).details.stopped,'duplicate');
+ assert.equal(f.started.length,2);
+});
+test('missing or ambiguous selection, wrong link, unauthorized task, missing coverage and stale reads spend nothing',async t=>{
+ const {f,flags,run,refresh}=await fromBookie(t);
+ for(const [bad,change] of [
+  [{noOwner:true}], [{duplicate:true}], [{held:true}], [{denied:true}], [{revoked:true}],
+  [{source:{part:'manifest'}}], [{source:{producer:'pi-daddy'}}], [{source:{approval:true}}],
+  [{source:{registrationId:'sha256:'+'8'.repeat(64)}}], [{source:{sourceHash:'f'.repeat(64)}}],
+  [{result:{complete:false}}], [{result:{truncated:true}}], [{reply:{sessionId:'other'}}],
+  [{},{scope:'other'}], [{},{question:'other'}], [{},{refresh:false}], [{},{refreshFrom:'invalid'}],
+  [{},{sourceUrls:['https://unknown.example/']}], [{},{sourceUrls:[]}]
+ ]){
+  Object.assign(flags,bad);
+  const r=await f.send('compare',run,{...refresh,...change});
+  assert.equal(r.details.stopped,'unavailable',JSON.stringify([bad,change]));
+  assert.equal(r.details.researchBudget.searches,0);
+  assert.equal(r.details.researchBudget.calls,0);
+  for(const key of Object.keys(flags))delete flags[key];
+ }
+ assert.equal(f.started.length,1);
+});
+test('withdrawn research access or a held step during a recheck withholds the comparison and retains charges',async t=>{
+ for(const key of ['revoked','held']){
+  const {f,flags,run,refresh}=await fromBookie(t);
+  const r=await f.send('compare',async(...inputs)=>{const out=await run(...inputs);flags[key]=true;return out;},refresh);
+  assert.equal(r.details.outputWithheld,true);
+  assert.equal(r.details.refresh,undefined);
+  assert.equal(r.details.researchBudget.searches,1);
+  assert.equal(r.details.researchBudget.calls,1);
+  assert.equal((await f.send('compare',run,refresh)).details.stopped,'superseded');
+ }
+});
+
 test('targeted refresh reopens just the earlier findings that depend on changed evidence',async t=>{
  const {f,refresh,urls,run}=await comparison(t);
  const newer=await f.send('compare',run,refresh);
@@ -210,8 +282,8 @@ test('a missing, corrupt, revoked, mismatched or ambiguous baseline cannot trigg
 test('permission loss during a recheck withholds the comparison without losing its charges',async t=>{
  for(const fault of ['baseline','owner','target','steer']){
   const {f,refresh,run}=await comparison(t);
-  const result=await f.send('compare',async(meter,args)=>{
-    const answer=await run(meter,args);
+  const result=await f.send('compare',async(meter,args,needsReview)=>{
+    const answer=await run(meter,args,needsReview);
     answer.content.push({type:'text',text:'PRIVATE PHRASE'});
     if(fault==='baseline')f.branch.splice(1,1);
     if(fault==='owner')f.revoke();
@@ -231,7 +303,7 @@ test('refreshing one page leaves the other pages independently checkable within 
  const f=flow({PI_SCOUT_MAX_SEARCHES:'3'},root);f.begin();
  const pages=['https://alpha.example/','https://beta.example/'];
  const run=async(meter,args)=>{
-   const findings=args.sourceUrls.map(locator=>({status:'supported',citations:[{locator,sha256:'d'.repeat(64)}]}));
+   const findings=args.sourceUrls.map(locator=>({status:'supported',citations:[{locator,sha256:'d'.repeat(64),start:1,end:1,quote:'one line'}]}));
    const saved=await new BriefStore(root).save('example-session',{question:args.question,scope:args.scope,findings,gaps:[]});
    f.branch.push({type:'custom',customType:'scout-worker-brief-v2',data:{reference:saved.reference,destination:await destinationIdentity(f.ctx)}});
    return {details:{briefReference:saved.reference,researchStatus:'complete'},content:[]};
@@ -242,4 +314,19 @@ test('refreshing one page leaves the other pages independently checkable within 
    assert.deepEqual(checked.details.refresh?.unchanged,[n+1]);
  }
  assert.equal(f.started.length,3);
+});
+
+test('one snapshot cannot stand in for every quoted passage or an unreviewed co-source',()=>{
+ const [one,two]=['https://one.example/','https://two.example/'];
+ const cite={locator:one,sha256:'a'.repeat(64),sourceId:'p1',start:1,end:1,quote:'First line'};
+ const second={...cite,start:2,end:2,quote:'Second line'};
+ const finding=(...citations)=>({status:'supported',citations});
+ const args={question:'Which procedure?',scope:'public',sourceUrls:[one]};
+ const before={...args,findings:[finding(cite),finding(second),finding(cite,second),
+   finding(cite,{...cite,locator:two}),finding({...cite,start:3,end:3}),finding({...cite,quote:'First'}),
+   finding({...cite,quote:undefined})]};
+ const after={...args,findings:[finding({...cite,sourceId:'p7',retrievedAt:'2026-04-01'})]};
+ const diff=compareSources(args,before,after);
+ assert.deepEqual(diff,{changed:[2,3,5,6],unchanged:[1],unavailable:[7],outside:[4],semanticApproval:false});
+ assert.doesNotMatch(JSON.stringify(diff),/First|Second|example/);
 });
