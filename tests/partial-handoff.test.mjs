@@ -91,7 +91,7 @@ export { workspaceIdentity }; export const rememberWorkspaceBrief = async (...ar
   const status = await readFile(join(root, 'extension', 'status.ts'), 'utf8');
   await writeFile(join(root, 'extension', 'status.ts'), status.replace('../lib/worker-setup.mjs', '../lib/fixture-probe.mjs'));
   await writeFile(join(root, 'lib', 'fixture-probe.mjs'), `export const probeLocalDocker = async () => globalThis[Symbol.for(${JSON.stringify(`${key}-probe`)})]();\n`);
-  const settings = { PI_SCOUT_WORKER_IMAGE: `sha256:${'1'.repeat(64)}`, PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined };
+  const settings = { PI_CODING_AGENT_DIR: join(root, 'agent'), PI_SCOUT_MODEL: 'session', PI_SCOUT_THINKING: 'auto', PI_SCOUT_WORKER_IMAGE: `sha256:${'1'.repeat(64)}`, PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_BRIEFS: join(root, 'briefs'), PI_SCOUT_CATALOG: undefined };
   const old = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
   for (const [key, value] of Object.entries(settings)) value === undefined ? delete process.env[key] : process.env[key] = value;
   t.after(() => { for (const [key, value] of Object.entries(old)) value === undefined ? delete process.env[key] : process.env[key] = value; });
