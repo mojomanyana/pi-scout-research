@@ -1,5 +1,5 @@
 // Local to one loaded Scout extension. Never share a result across branches or model destinations.
-import { checkedBrief, compareSources, currentPair } from './refresh.mjs';
+import { checkedBrief, linkedBrief, compareSources, currentPair } from './refresh.mjs';
 import { randomUUID } from 'node:crypto';
 import { briefOutcome } from '../lib/brief.mjs';
 import { digest } from '../lib/catalog.mjs';
@@ -95,8 +95,19 @@ export function researchQueue(pi, readLimits = researchLimits) {
       });
       const unavailable = () => stop('unavailable');
       const retired = row => targets.some(t => row.retired?.has(t));
-      let prior = window.seen.get(fingerprint), openComparison = false;
-      if (args.refresh) {
+      let prior = window.seen.get(fingerprint), needsReview = () => false;
+      const historic = args.refreshFrom != null;
+      let linked;
+      if (historic) {
+        if (args.refresh !== true || !targets.length || !key) return unavailable();
+        // Do not use an old report to bypass a newer check or repeat a paid attempt.
+        if (targets.some(t => window.rechecked?.has(family + t)) || [...window.seen.values()].some(
+          row => row.family === family && targets.some(t => row.targets.includes(t)))) return stop('superseded');
+        linked = await linkedBrief(pi, ctx, args, () => current() && !signal?.aborted && state === window);
+        if (!linked || !current() || signal?.aborted) return unavailable();
+        // This compares citations only. It cannot resolve the original decision.
+        needsReview = () => true;
+      } else if (args.refresh) {
         if (!targets.length) return unavailable();
         if (!prior) {
           const matches = [...window.seen.values()].filter(row => row.family === family && !retired(row) &&
@@ -105,7 +116,7 @@ export function researchQueue(pi, readLimits = researchLimits) {
           [prior] = matches;
         }
       }
-      if (prior) {
+      if (!historic && prior) {
         if (retired(prior)) return stop('superseded');
         const checked = await checkedBrief(briefRoot, prior.reference, ctx, current);
         signal?.throwIfAborted();
@@ -118,18 +129,22 @@ export function researchQueue(pi, readLimits = researchLimits) {
             reusedStatus: prior.status, semanticApproval: false },
         });
         if (!Array.isArray(checked.body.gaps) || !Array.isArray(checked.body.findings)) return unavailable();
-        openComparison = targets.length !== prior.targets.length || prior.status !== 'complete'
+        const open = targets.length !== prior.targets.length || prior.status !== 'complete'
           || briefOutcome(checked.body) !== 'complete';
+        // Decide before saving. A later notice cannot retract a complete entry from history.
+        needsReview = brief => open ||
+          compareSources(args, checked.body, brief)?.unchanged.length !== checked.body.findings.length;
       }
       const hit = state.searches >= limits.searches ? 'searches' : meter.limit();
       if (hit) return stop(hit);
       state.searches++;
+      if (linked) for (const target of targets) (window.rechecked ??= new Set()).add(family + target);
       if (args.refresh) {
         for (const row of window.seen.values())
           for (const target of targets)
             if (row.targets.includes(target)) (row.retired ??= new Set()).add(target);
       }
-      const result = await execute(meter, openComparison);
+      const result = await execute(meter, needsReview, linked?.check);
       if (result.details?.briefReference && !result.details?.outputWithheld) {
         const withheld = () => meter.finish({ isError: true,
           content: [{type:'text', text:'The evidence or permissions changed. Keep the comparison open.'}],
@@ -138,13 +153,14 @@ export function researchQueue(pi, readLimits = researchLimits) {
         const status = ['complete', 'incomplete'].includes(result.details.researchStatus) ? result.details.researchStatus : 'unknown';
         const reference = structuredClone(result.details.briefReference);
         if (args.refresh) {
-          const before = await checkedBrief(briefRoot, prior.reference, ctx, current);
+          const before = linked ?? await checkedBrief(briefRoot, prior.reference, ctx, current);
           const after = await checkedBrief(briefRoot, reference, ctx, current);
-          if (!current() || signal?.aborted || !currentPair(ctx, before, after)) return withheld();
+          if ((linked && (!await linked.check() || status !== 'incomplete')) ||
+              !current() || signal?.aborted || !currentPair(ctx, before, after)) return withheld();
           const diff = compareSources(args, before.body, after.body);
           if (!diff) return withheld();
           result.details.refresh = diff;
-          result.content.push({type:'text',text:'Earlier findings by cited snapshot. Review changed or unavailable evidence. ' + JSON.stringify(diff)});
+          result.content.push({type:'text',text:'Earlier findings by exact citation. Review changed, unavailable or partly unchecked evidence. ' + JSON.stringify(diff)});
         }
         window.seen.set(fingerprint, { reference, status, family, targets });
       }

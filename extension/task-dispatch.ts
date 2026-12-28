@@ -1,4 +1,4 @@
-// Source: pi-daddy contracts/task-history/v1/dispatch.ts. SHA-256 6c3f21b255ccc522d84958e579efc00438aaafa592767722583075bd8db0d9e6
+// Source: pi-daddy contracts/task-history/v1/dispatch.ts. SHA-256 4663a1f6a27779a8266ddd696f34166c78cb2cab8855a48e1b960e06b198d034
 /** Request admission only for new work. An installed host can refuse this
  * dispatch. Stored observations and reused answers never consume an allowance. */
 export type DispatchOwner = "scout" | "harness" | "jev";
@@ -7,7 +7,8 @@ export interface DispatchReceipt {
   signal: AbortSignal;
   finish(cleanup: CleanupState): void | Promise<void>;
 }
-type Admit = (request: {operationId: string}) => Promise<DispatchReceipt>;
+/** Optional opaque identity for equivalent Scout work. No source text or URLs. */
+type Admit = (request: {operationId: string; scoutKey?: string}) => Promise<DispatchReceipt>;
 type DispatchBus = { emit?(channel: string, payload: unknown): void };
 type DispatchContext = { cwd: string; sessionManager?: {getSessionId(): string} };
 

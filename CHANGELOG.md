@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.8.0-v4.3
+
+- Keep matching searches on hold across sessions while their cleanup is uncertain. Check the original operation before retrying. Confirm worker shutdown before saving the report.
 
 - Recheck named pages under the original research allowance and identify affected findings. Keep missing citations and disagreement visible.
 - Reserve capacity across concurrent requests and retain provider billing labels only when every charge is explicit.

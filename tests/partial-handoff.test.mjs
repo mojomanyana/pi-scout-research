@@ -251,7 +251,7 @@ test('partial retention does not expose evidence after an owner or model-destina
 });
 
 test('a clean page recheck cannot erase earlier dissent or claim coverage of the other pages', enabled, async t => {
-  for (const scenario of ['dissent', 'subset', 'all']) {
+  for (const scenario of ['dissent', 'subset', 'all', 'same snapshot', 'new snapshot']) {
     let calls = 0;
     const fx = await fixture(t, async ({ request }) => {
       const reply = partialResult(request);
@@ -265,6 +265,11 @@ test('a clean page recheck cannot erase earlier dissent or claim coverage of the
         citations: [{ locator, sourceId: 'source-' + i, sha256: 'a'.repeat(64), start: 1, end: 1,
           quote: 'Always use a label.', retrievedAt: '2026-01-02T00:00:00Z' }],
       }));
+      if (!first) {
+        const [citation] = reply.result.brief.findings[0].citations;
+        if (scenario === 'same snapshot') Object.assign(citation, {start: 2, end: 2, quote: 'Another line.'});
+        if (scenario === 'new snapshot') citation.sha256 = 'b'.repeat(64);
+      }
       return reply;
     });
     fx.entries.push({ type: 'message', id: 'one', message: { role: 'user' } });
@@ -277,7 +282,9 @@ test('a clean page recheck cannot erase earlier dissent or claim coverage of the
     await check(urls);
     const answer = await check(pages, true);
     const status = scenario === 'all' ? 'complete' : 'incomplete';
-    assert.deepEqual(answer.details.refresh?.unchanged, pages.map((_, i) => i + 1));
+    const changed = scenario.endsWith('snapshot');
+    assert.deepEqual(answer.details.refresh?.unchanged, changed ? [2] : pages.map((_, i) => i + 1));
+    assert.deepEqual(answer.details.refresh?.changed, changed ? [1] : []);
     const saved = JSON.parse(await readFile(answer.details.briefPath, 'utf8'));
     const latest = fx.entries.at(-1);
     const repeated = await check(pages);

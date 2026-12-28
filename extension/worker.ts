@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { digest } from '../lib/catalog.mjs';
 import { BriefStore } from '../lib/brief.mjs';
 import { prepareDirectEvidence, buildDirectBrief } from '../lib/direct-brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
@@ -28,6 +29,7 @@ function workerSettled(runtime: unknown) {
   if (!runtime || typeof runtime !== 'object' || !('cleanup' in runtime)) return false;
   const cleanup = runtime.cleanup;
   return !!cleanup && typeof cleanup === 'object' && 'confirmed' in cleanup && cleanup.confirmed === true &&
+    (!('commands' in runtime) || (Array.isArray(runtime.commands) && runtime.commands.every(row => row?.drained === true))) &&
     (!('modelCallbackSettled' in runtime) || runtime.modelCallbackSettled === true) &&
     (!('discoveryCallbackSettled' in runtime) || runtime.discoveryCallbackSettled === true);
 }
@@ -61,13 +63,18 @@ export default function scoutWorker(pi: ExtensionAPI) {
       question: Type.String({ minLength: 1, maxLength: 4000 }),
       scope: Type.String({ minLength: 1, maxLength: 4000 }),
       refresh: Type.Optional(Type.Boolean({ description: 'Recheck only named URLs from the same question and scope in this investigation. Requires an accessible original brief. Costs one search.' })),
+      refreshFrom: Type.Optional(Type.String({ pattern: '^sha256:[a-f0-9]{64}$',
+        description: 'Only for an authorized new refresh after reopening Pi. Use the exact Bookie registrationId of the linked brief and only its cited pages. Never send private material.' })),
       sourceUrls: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 6, uniqueItems: true,
         description: 'Known exact public HTTPS source URLs; no credentials or fragments. Public mode only. These are retrieval targets, not proof of official ownership or evidence already checked.' })),
     }, { additionalProperties: false }),
     async execute(_id, args, signal, update, ctx) {
       const owner = captureOwner(ctx);
       return schedule({ ctx, owner, args, signal, update, briefRoot: briefs.root }, run);
-      async function run(meter: any, openComparison: boolean) {
+      async function run(meter: any, needsReview: (brief: unknown) => boolean, historical?: (begin?: boolean) => Promise<boolean>) {
+        const checkHistory = async (begin = false) => {
+          if (historical && !await historical(begin)) throw Error('The source or permission changed. Keep the comparison open.');
+        };
         if (cleanupBlocked) throw new Error('An earlier Scout setup, worker or model request did not settle. Inspect Docker and the recorded cleanup status before starting another Scout session.');
         const ecoCfg = loadEcosystemConfig(process.env);
         busy = true;
@@ -109,12 +116,21 @@ export default function scoutWorker(pi: ExtensionAPI) {
               sources = validateSources(catalog.sources);
             } catch { throw scoutFailure('CATALOG_INVALID'); }
           }
-          const request = createRequest({ ...args, mode: configuration.PI_SCOUT_WORKER_MODE ?? 'public', sources, model: selectedModel,
+          const request = createRequest({ question:args.question, scope:args.scope, sourceUrls:args.sourceUrls, mode: configuration.PI_SCOUT_WORKER_MODE ?? 'public', sources, model: selectedModel,
             thinkingLevel: thinking });
           requestId = request.requestId;
+          if (historical && !admit) throw Error('Research needs a current task allowance.');
+          if (historical) await checkHistory();
           if (admit) {
-            try { reservation = await admit({ operationId: _id }); }
-            catch {
+            // A new session gets a fresh tool ID, but it cannot duplicate an unsettled search.
+            const scoutKey = digest(JSON.stringify([args.question.trim(), args.scope.trim(), [...(args.sourceUrls ?? [])].sort()]));
+            try { reservation = await admit({ operationId: _id, scoutKey }); }
+            catch (error) {
+              if ((error as {code?: unknown})?.code === 'SCOUT_PENDING') {
+                await record(_id, 'worker-brief', 'refused', 'Matching search pending. No new worker started.');
+                return { isError: true, content: [{type:'text',text:'A matching search is still pending. Check its original worker and cleanup before retrying. Do not rephrase to bypass the hold.'}],
+                  details: {phase:'task-admission', workerStarted:false, stopped:'pending'} };
+              }
               await record(_id, 'worker-brief', 'refused', 'Task controller refused the research request before worker setup.');
               return { isError: true, content: [{ type: 'text', text: 'The task controller declined this research request. Inspect the current task, existing attempt and remaining allowance in pi-daddy.' }],
                 details: { phase: 'task-admission', workerStarted: false } };
@@ -123,6 +139,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           }
           signal?.throwIfAborted();
           if (!owner.current()) throw Error('Session changed before worker setup.');
+          if (historical) await checkHistory(true);
           cleanup = 'unknown';
           const directAllowed = (ecoCfg?.scout?.directUrls ?? (process.env.PI_SCOUT_DIRECT_URLS === '1')) === true;
           let workerPrep;
@@ -141,6 +158,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
             ) {
               cleanup = 'not-started';
               phase = 'research';
+              if (historical) await checkHistory();
               const pages = await fetchPublicOfficialPages({
                 question: args.question,
                 scope: args.scope,
@@ -159,6 +177,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
               };
               let msg;
               try {
+                if (historical) await checkHistory();
                 msg = await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any,
                   { signal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result(), { context, model: selectedModel });
               } catch {
@@ -172,7 +191,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
               if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
               const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
               if (!answerText) throw scoutFailure('ANSWER_MISSING');
-              const { brief: directBrief, status } = preserveComparison(buildDirectBrief(evidence, answerText), openComparison);
+              const { brief: directBrief, status } = preserveComparison(buildDirectBrief(evidence, answerText), needsReview);
               const incomplete = status === 'incomplete';
               const cited = directBrief.findings.filter(f => f.status === 'supported');
               const summary = [
@@ -243,6 +262,11 @@ export default function scoutWorker(pi: ExtensionAPI) {
           }
           const { image, mode, dockerPath, dockerArgs } = workerPrep;
           phase = 'research';
+          if (historical) {
+            cleanup = 'not-started';
+            await checkHistory();
+            cleanup = 'unknown';
+          }
           const completed = await runScout({ request, image, signal,
             dockerPath, dockerArgs,
             discoveryOrder: braveOrder(process.env),
@@ -254,6 +278,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
             onModelRequest: async (context: unknown, modelSignal: AbortSignal) => {
               // Pi resolves the selected provider and credentials in the parent.
               // Only the isolated worker's public conversation crosses this boundary.
+              if (historical) await checkHistory();
               const message = await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any, {
                 signal: modelSignal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }),
               }).result(), { context, model: selectedModel });
@@ -272,8 +297,14 @@ export default function scoutWorker(pi: ExtensionAPI) {
             throw Object.assign(scoutFailure('CLEANUP_FAILED'), { runtime: completed?.runtime });
           }
           cleanup = 'settled';
+          // Record terminal cleanup before report storage can be interrupted. A failed journal
+          // write stays eligible for the final cleanup path. This says nothing about the answer.
+          if (reservation) {
+            try { await reservation.finish(cleanup); reservation = undefined; }
+            catch { /* Retry only the same terminal fact in finally. */ }
+          }
           if (!completed.result?.brief) throw Object.assign(scoutFailure('RESULT_INVALID'), { runtime: completed.runtime });
-          completed.result = preserveComparison(completed.result, openComparison);
+          completed.result = preserveComparison(completed.result, needsReview);
           let saved;
           try { saved = await briefs.save(owner.sessionId, completed.result.brief); }
           catch { throw Object.assign(scoutFailure('BRIEF_STORAGE_FAILED'), { runtime: completed.runtime }); }
@@ -341,7 +372,9 @@ export default function scoutWorker(pi: ExtensionAPI) {
               if (workerSettled(runtime)) cleanup = 'settled';
               else cleanupBlocked = true;
             }
-            if ('code' in error && error.code === 'SETUP_UNSETTLED') cleanupBlocked = true;
+            if ('code' in error && ['SETUP_UNSETTLED','CLIENT_UNSETTLED','MODEL_CLIENT_UNSETTLED','DISCOVERY_CLIENT_UNSETTLED'].includes(String(error.code)))
+              cleanupBlocked = true;
+            if (cleanupBlocked) cleanup = 'unknown';
           }
           // A denied callback never reached the provider. Avoid counting it or suggesting a login.
           const limited = meter.stopped && !cleanupBlocked && error && typeof error === 'object' &&
