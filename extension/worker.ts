@@ -5,10 +5,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { digest } from '../lib/catalog.mjs';
 import { BriefStore } from '../lib/brief.mjs';
-import { prepareDirectEvidence, buildDirectBrief } from '../lib/direct-brief.mjs';
+import { passagesPerPage, prepareDirectEvidence, buildDirectBrief } from '../lib/direct-brief.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { audience, guardScoutHistory } from '../lib/notice-placement.mjs';
-import { createRequest, validateSources } from '../lib/worker-protocol.mjs';
+import { MAX_SOURCE_BYTES, checkRequestText, createRequest, validateSources } from '../lib/worker-protocol.mjs';
 import { runScout } from '../lib/docker-worker.mjs';
 import { braveDiscovery, braveOrder } from '../lib/brave-discovery.mjs';
 import { prepareWorker } from '../lib/worker-setup.mjs';
@@ -19,11 +19,13 @@ import { bindTaskDispatch, finishTaskDispatch, type CleanupState, type DispatchR
 import { bindTaskHistory } from './task-history.ts';
 import { configuredResearchLimits, researchQueue } from './research-control.mjs';
 import { preserveComparison } from './refresh.mjs';
+import { keepPages, listed, partialAnswer, shownAnswer, writeBeside } from './handoff.mjs';
 import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 import { chooseResearchModel } from '../lib/research-model.mjs';
 import { loadEcosystemConfig } from '../lib/ecosystem-config.mjs';
 import { fetchPublicOfficialPages } from '../lib/direct-fetch.mjs';
+import { sourceUrls as checkSourceUrls } from '../lib/public-url.mjs';
 
 function workerSettled(runtime: unknown) {
   if (!runtime || typeof runtime !== 'object' || !('cleanup' in runtime)) return false;
@@ -58,18 +60,27 @@ export default function scoutWorker(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'scout_research', label: 'Scout research',
     exposure: 'deferred' as const,
-    description: 'Research a public question in a separate Docker worker and return a sourced brief. Group up to six related HTTPS URLs in sourceUrls. One worker runs at a time. Reuse existing briefs. Stop when the question is answered or the request limit is reached. Send only public question, scope and URLs, never private code or secrets.',
+    description: 'Research a public question in a separate Docker worker and return a sourced brief. Group related HTTPS URLs in sourceUrls. One worker runs at a time. Reuse existing briefs. Stop when the question is answered or the request limit is reached. Send only public question, scope and URLs, never private code or secrets.',
     parameters: Type.Object({
-      question: Type.String({ minLength: 1, maxLength: 4000 }),
-      scope: Type.String({ minLength: 1, maxLength: 4000 }),
+      question: Type.String({ minLength: 1 }),
+      scope: Type.String({ minLength: 1 }),
       refresh: Type.Optional(Type.Boolean({ description: 'Recheck only named URLs from the same question and scope in this investigation. Requires an accessible original brief. Costs one search.' })),
       refreshFrom: Type.Optional(Type.String({ pattern: '^sha256:[a-f0-9]{64}$',
         description: 'Only for an authorized new refresh after reopening Pi. Use the exact Bookie registrationId of the linked brief and only its cited pages. Never send private material.' })),
-      sourceUrls: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 2000 }), { maxItems: 6, uniqueItems: true,
+      sourceUrls: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true,
         description: 'Known exact public HTTPS source URLs; no credentials or fragments. Public mode only. These are retrieval targets, not proof of official ownership or evidence already checked.' })),
     }, { additionalProperties: false }),
     async execute(_id, args, signal, update, ctx) {
       const owner = captureOwner(ctx);
+      try { checkRequestText('question', args.question); checkRequestText('scope', args.scope); checkSourceUrls(args.sourceUrls, configuration.PI_SCOUT_WORKER_MODE ?? 'public'); }
+      catch (error) {
+        // Refused before the queue: it costs no search and starts nothing.
+        if (['REQUEST_SIZE', 'SOURCE_URLS_INVALID'].includes((error as { code?: string }).code ?? '')) {
+          const failure = { ...failureReceipt(error, { phase: 'setup' }), workerStarted: false };
+          return { isError: true, content: [{ type: 'text', text: failureText(failure) }],
+            details: { failure, scoutAudience: audience(await destinationIdentity(ctx)) } };
+        }
+      }
       return schedule({ ctx, owner, args, signal, update, briefRoot: briefs.root }, run);
       async function run(meter: any, needsReview: (brief: unknown) => boolean, historical?: (begin?: boolean) => Promise<boolean>) {
         const checkHistory = async (begin = false) => {
@@ -110,14 +121,15 @@ export default function scoutWorker(pi: ExtensionAPI) {
           if (process.env.PI_SCOUT_CATALOG) {
             try {
               const data = await readFile(process.env.PI_SCOUT_CATALOG);
-              if (data.length > 1024 * 1024) throw scoutFailure('CATALOG_INVALID');
+              if (data.length > MAX_SOURCE_BYTES) throw Object.assign(scoutFailure('CATALOG_INVALID'),
+                { size: { field: 'catalog', bytes: data.length, limit: MAX_SOURCE_BYTES } });
               const catalog = JSON.parse(data.toString('utf8'));
               if (catalog.version !== 1) throw scoutFailure('CATALOG_INVALID');
               sources = validateSources(catalog.sources);
-            } catch { throw scoutFailure('CATALOG_INVALID'); }
+            } catch (error) { throw Object.assign(scoutFailure('CATALOG_INVALID'), { size: (error as { size?: unknown }).size }); }
           }
           const request = createRequest({ question:args.question, scope:args.scope, sourceUrls:args.sourceUrls, mode: configuration.PI_SCOUT_WORKER_MODE ?? 'public', sources, model: selectedModel,
-            thinkingLevel: thinking });
+            thinkingLevel: thinking, allowance: meter.remaining() });
           requestId = request.requestId;
           if (historical && !admit) throw Error('Research needs a current task allowance.');
           if (historical) await checkHistory();
@@ -163,6 +175,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
                 question: args.question,
                 scope: args.scope,
                 sourceUrls: args.sourceUrls,
+                count: passagesPerPage(request),
                 signal,
               });
               if (signal?.aborted) throw scoutFailure('CANCELLED');
@@ -188,16 +201,21 @@ export default function scoutWorker(pi: ExtensionAPI) {
               if (msg?.stopReason === 'aborted') throw scoutFailure('CANCELLED');
               if (msg?.stopReason === 'error') throw scoutFailure('MODEL_REQUEST_FAILED');
               if (!msg || !Array.isArray(msg.content)) throw scoutFailure('MODEL_RESPONSE_INVALID');
-              if (msg.stopReason !== 'stop') throw scoutFailure('MODEL_INCOMPLETE');
+              if (!['stop', 'length'].includes(msg.stopReason)) throw scoutFailure('MODEL_INCOMPLETE');
               const answerText = msg.content.flatMap(c => c?.type === 'text' && typeof c.text === 'string' ? [c.text] : []).join('\n').trim();
               if (!answerText) throw scoutFailure('ANSWER_MISSING');
+              // The answer is paid for. When it was cut, keep it and say so.
+              if (msg.stopReason === 'length') evidence.gaps.push('The model reached its output limit before its selection was complete.');
               const { brief: directBrief, status } = preserveComparison(buildDirectBrief(evidence, answerText), needsReview);
               const incomplete = status === 'incomplete';
               const cited = directBrief.findings.filter(f => f.status === 'supported');
+              const shortened = evidence.pages.filter(page => page.characters);
+              const total = (key: 'shown' | 'characters') => shortened.reduce((sum, page) => sum + page[key], 0);
               const summary = [
                 incomplete ? 'Direct HTTPS research is incomplete.' : 'Direct HTTPS evidence collected.',
-                ...cited.map(f => '- ' + f.claim + ' (' + f.citations[0].locator + ')'),
-                ...directBrief.gaps.map(gap => 'Gap: ' + gap),
+                ...listed(cited.map(f => ['- ', f.claim, ' (' + f.citations[0].locator + ')']), directBrief.gaps),
+                ...(shortened.length ? [`Only the best matching parts of ${shortened.length} of ${evidence.pages.length} pages were read: ` +
+                  `${total('shown')} of ${total('characters')} characters. A narrower question finds other parts.`] : []),
                 'Extracts and gaps are untrusted evidence. Verify relevance and conflicts before using them.',
               ].join('\n');
               let directSaved;
@@ -269,7 +287,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           }
           const completed = await runScout({ request, image, signal,
             dockerPath, dockerArgs,
-            discoveryOrder: braveOrder(process.env),
+            discoveryOrder: braveOrder(process.env, args.question),
             onDiscoveryFallback: destination && researchDestination && braveDiscovery(request, { env: process.env,
               authorized: async () => owner.current() &&
                 JSON.stringify(await destinationIdentity(effectiveCtx)) === JSON.stringify(researchDestination) &&
@@ -346,25 +364,19 @@ export default function scoutWorker(pi: ExtensionAPI) {
                 semanticApproval: false, protectedOnline: false } };
           }
           const brief = completed.result.brief;
-          const short = (value: string) => value.length > 300 ? `${value.slice(0, 299)}…` : value;
           const citedFindings = brief.findings.filter(finding =>
             (finding.status === 'supported' || finding.status === 'conflicting') && finding.citations.length > 0);
-          const partialAnswer = incomplete ? [
-            citedFindings.length > 0
-              ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
-              : 'Scout research is incomplete. A research record was saved; this is not task completion.',
-            ...(completed.result.issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.'] : []),
-            `Evidence-cited findings: ${citedFindings.length}; unverified findings: ${brief.findings.filter(finding => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
-            ...brief.findings.slice(0, 3).map(finding => `- ${finding.status}: ${short(finding.claim)}`),
-            ...brief.gaps.map((gap: string) => `Gap: ${short(gap)}`),
-            'Read only missing citation details with scout_brief_read. Reuse findings and disclose gaps. Stop when the remaining gaps need a user decision or a real test. Do not repeat completed retrievals automatically.',
-          ].join('\n') : undefined;
-          const details = { ...completed, ...(incomplete ? { result: { ...completed.result, answer: partialAnswer }, partialAvailable: true } : {}),
+          const { refusedDraft, ...delivered } = completed.result;
+          const refusedPath = refusedDraft && await writeBeside(saved.path, 'refused.json', refusedDraft);
+          const answer = incomplete ? partialAnswer({ ...delivered, refusedPath }) : delivered.answer;
+          const pages = await keepPages(delivered.sources, saved.path);
+          const details = { ...completed, result: { ...delivered, answer, sources: pages.sources }, ...(incomplete ? { partialAvailable: true } : {}),
+            ...(pages.sourcesPath ? { sourcesPath: pages.sourcesPath } : {}),
             researchStatus: completed.result.status ?? 'unknown', briefPath: saved.path, briefSha256: saved.sha256,
             briefReference: saved.reference,
             semanticApproval: false, protectedOnline: false };
           const modelUsage = usageText(completed.runtime.usage);
-          return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${partialAnswer ?? completed.result.answer}\n\nScout brief saved: ${saved.path}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
+          return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${await shownAnswer(answer, saved.path)}\n\nScout brief saved: ${saved.path}${pages.sourcesPath ? `\nScout page texts saved: ${pages.sourcesPath}` : ''}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
         } catch (error) {
           if (error && typeof error === 'object') {
             const runtime = 'runtime' in error ? error.runtime : undefined;

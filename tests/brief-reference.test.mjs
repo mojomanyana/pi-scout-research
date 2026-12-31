@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BriefStore, validateBrief } from '../lib/brief.mjs';
 import { Catalog } from '../lib/catalog.mjs';
-import { validateReference, readBriefReference, referenceNotice, branchAuthorization, destinationIdentity } from '../lib/brief-reference.mjs';
+import { MAX_BRIEF_BYTES, MAX_BRIEF_PAGE, validateReference, readBriefReference, referenceNotice, branchAuthorization, destinationIdentity } from '../lib/brief-reference.mjs';
 
 const brief = { version: 1, question: 'Public question 🧭', scope: 'This fixture', questions: [],
   doneWhen: 'Evidence is explicit', findings: [], gaps: ['Unavailable body'] };
@@ -62,12 +62,32 @@ test('retained file links do not bypass the exact reference boundary', async t =
   }
   assert.equal((await readBriefReference(root, saved.reference, { authorize: allow })).status, 'stale');
 });
-test('new saved briefs are byte-bounded even when JavaScript character count is small', async t => {
+test('a brief of more than ten times the old size is saved and comes back whole, in parts or at once', async t => {
+  const { root, store } = await setup(t);
+  const large = { ...brief, gaps: Array.from({ length: 900 }, (_, index) => `Gap ${index}: ${'界 not checked yet. '.repeat(16)}`) };
+  const saved = await store.save('owner', large);
+  assert.ok(saved.reference.bytes > 10 * 24000);
+  assert.deepEqual(validateReference(saved.reference), saved.reference);
+  let offset = 0, text = '', reads = 0;
+  do {
+    const page = await readBriefReference(root, saved.reference, { offset, maxBytes: MAX_BRIEF_PAGE, authorize: allow });
+    assert.equal(page.ok, true);
+    assert.equal(page.truncated, page.nextOffset !== null);
+    text += page.excerpt; offset = page.nextOffset; reads++;
+  } while (offset !== null);
+  assert.equal(text, await readFile(saved.path, 'utf8'));
+  assert.ok(reads < 10, `${reads} reads`);
+  const whole = await readBriefReference(root, saved.reference, { maxBytes: MAX_BRIEF_BYTES, authorize: allow });
+  assert.equal(whole.complete, true);
+  assert.deepEqual(JSON.parse(whole.excerpt).gaps, large.gaps);
+  assert.deepEqual(await store.save('owner', large), saved);
+});
+test('the last limit of a brief counts bytes, not characters, and names both sizes', async t => {
   const { store } = await setup(t);
-  const large = { ...brief, question: '界'.repeat(4000), scope: '界'.repeat(4000) };
-  assert.ok(JSON.stringify(large).length < 24000);
-  assert.throws(() => validateBrief(large, new Catalog({ version: 1, sources: [] })), /UTF-8 bytes/);
-  await assert.rejects(store.save('owner', large), /UTF-8 bytes/);
+  const large = { ...brief, question: '界'.repeat(200000), scope: '界'.repeat(200000) };
+  assert.ok(JSON.stringify(large).length < MAX_BRIEF_BYTES);
+  assert.throws(() => validateBrief(large, new Catalog({ version: 1, sources: [] })), /has 12\d{5} bytes; at most 1048576/);
+  await assert.rejects(store.save('owner', large), /has 12\d{5} bytes; at most 1048576/);
 });
 test('local and Docker restoration insert references only and obey active branch selection', async t => {
   const { saved } = await setup(t);
@@ -75,7 +95,7 @@ test('local and Docker restoration insert references only and obey active branch
     const old = { type: 'custom', customType: `${type}-v1`, data: { brief, sha256: saved.sha256 } };
     const fresh = { type: 'custom', customType: `${type}-v2`, data: { reference: saved.reference } };
     assert.equal(referenceNotice([old], kind), undefined);
-    assert.throws(() => validateReference({...saved.reference, bytes: 24001}), /Invalid/);
+    assert.throws(() => validateReference({...saved.reference, bytes: MAX_BRIEF_BYTES + 1}), /Invalid/);
     const notice = referenceNotice([old, fresh], kind);
     assert.ok(notice.includes(saved.sha256));
     assert.equal(notice.includes(brief.question), false);

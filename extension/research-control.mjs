@@ -191,6 +191,8 @@ export function providerMeter(state, limits) {
     if (state.calls >= limits.calls) return 'calls';
     if (state.preflightBlocked || !remaining()) return 'tokens';
   }
+  // The code tells the worker that no further call is possible, so that it hands over what it has.
+  const reached = () => Object.assign(Error('Scout request limit reached: ' + stopped), { code: 'REQUEST_LIMIT' });
   function observe(usage, reserve) {
     const total = usage?.cost?.total;
     if (Number.isFinite(total) && (total > 0 || (total === 0 && usage.cost.totalFromProvider === true))
@@ -210,10 +212,11 @@ export function providerMeter(state, limits) {
     limit,
     get stopped() { return stopped; },
     snapshot: tracker.snapshot,
+    remaining: () => ({ calls: Math.max(0, limits.calls - state.calls), tokens: remaining() }),
     async invoke(start, request) {
       if (limit()) {
         stopped = limit();
-        throw Error('Scout request limit reached: ' + stopped);
+        throw reached();
       }
       const options = { sessionId: cacheId };
       let reserve = 0;
@@ -225,7 +228,7 @@ export function providerMeter(state, limits) {
           // A temporary reservation cannot exhaust the allowance for later, independent work.
           if (!state.inFlight) state.preflightBlocked = true;
           preflight = { required, remaining: left };
-          throw Error('Scout request limit reached: tokens');
+          throw reached();
         }
         if (available < maximum) options.maxTokens = available;
         reserve = input + Math.min(maximum, available);

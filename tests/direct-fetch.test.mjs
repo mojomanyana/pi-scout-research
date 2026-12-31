@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertSafePublicUrl, fetchPublicOfficialPages, isPrivateOrReservedIp, stripHtmlToText } from '../lib/direct-fetch.mjs';
+import { shownCharacters } from '../lib/supplied-passages.mjs';
+import { heldMegabytes } from './memory-fixture.mjs';
 
 test('isPrivateOrReservedIp blocks loopback, RFC1918, link-local, and IPv6 ULA', () => {
   for (const bad of ['127.0.0.1', '10.0.0.5', '172.16.1.1', '192.168.1.1', '169.254.169.254', '::1', 'fc00::1', 'fe80::1']) {
@@ -34,15 +36,64 @@ test('fetchPublicOfficialPages strips HTML and extracts relevant passages withou
   assert.match(pages[0].passages[0].text, /DatabaseSync/);
 });
 
-test('an oversized response is cancelled as soon as it crosses the page allowance',async()=>{
- let pieces=0,cancelled=false;
- const payload=new ReadableStream({
-   pull(controller){controller.enqueue(new Uint8Array(65536));if(++pieces===80)controller.close();},
-   cancel(){cancelled=true;}
- });
- const [page]=await fetchPublicOfficialPages({question:'test',scope:'public',sourceUrls:['https://example.org/'],
-   dnsLookup:async()=>[{address:'93.184.216.34'}],fetchImpl:async()=>new Response(payload)});
- assert.match(page.error,/2 MiB/);assert.equal(cancelled,true);assert.ok(pieces<=34);
+const open = { scope: 'public', dnsLookup: async () => [{ address: '93.184.216.34' }] };
+
+test('an endless page is cancelled at the last limit, and what was read until then is used', async () => {
+  let pieces = 0, cancelled = false;
+  const piece = new TextEncoder().encode('Records are kept for 37 days.\n'.repeat(2184));
+  const payload = new ReadableStream({
+    pull(controller) { controller.enqueue(piece); if (++pieces === 1000) controller.close(); },
+    cancel() { cancelled = true; },
+  });
+  const [page] = await fetchPublicOfficialPages({ ...open, question: 'How long are records kept?', sourceUrls: ['https://example.org/'],
+    fetchImpl: async () => new Response(payload) });
+  assert.equal(page.error, undefined);
+  assert.equal(page.cut, true);
+  assert.match(page.passages[0].text, /kept for 37 days/);
+  assert.equal(cancelled, true);
+  assert.ok(pieces * piece.length < 17 * 1024 * 1024, `${pieces} pieces`);
+});
+
+test('a page of ten times the old size is read whole, and the parts that fit the question are told from the rest', async () => {
+  const filler = '<p>Introduction and navigation of this manual.</p>\n';
+  const html = `<html>${filler.repeat(120000)}<p>Archived records are kept for 37 days.</p>${filler.repeat(120000)}</html>`;
+  assert.ok(html.length > 5 * 2 * 1024 * 1024);
+  const [page] = await fetchPublicOfficialPages({ ...open, question: 'How long are archived records kept?', count: 40, sourceUrls: ['https://example.org/'],
+    fetchImpl: async () => new Response(html, { headers: { 'content-type': 'text/html' } }) });
+  assert.equal(page.error, undefined);
+  assert.equal(page.cut, undefined);
+  assert.equal(page.passages.length, 40);
+  assert.ok(page.passages.some(part => part.text.includes('Archived records are kept for 37 days.')));
+  assert.ok(page.characters > 10000000 && shownCharacters(page.passages) < 70000, String(page.characters));
+});
+
+test('all supplied pages are fetched, a few at a time, in the given order', async () => {
+  const sourceUrls = Array.from({ length: 40 }, (_, index) => `https://example.org/${index}`);
+  let active = 0, peak = 0;
+  const pages = await fetchPublicOfficialPages({ ...open, question: 'Which rule?', sourceUrls, fetchImpl: async url => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve)); active--;
+    return new Response(`Rule of ${url}`);
+  } });
+  assert.deepEqual(pages.map(page => page.passages[0].text), sourceUrls.map(url => `Rule of ${url}`));
+  assert.ok(peak <= 6);
+});
+
+test('of many large pages only the parts that are shown stay in memory', async () => {
+  const page = Buffer.from('A plain sentence that fills the page and says nothing about it.\n'.repeat(62500));
+  const before = await heldMegabytes();
+  const pages = await fetchPublicOfficialPages({ ...open, question: 'Which rule?', count: 1,
+    sourceUrls: Array.from({ length: 40 }, (_, index) => `https://example.org/${index}`), fetchImpl: async () => new Response(page) });
+  assert.equal(pages.filter(({ passages, characters }) => passages.length === 1 && characters > 3900000).length, 40);
+  const left = await heldMegabytes() - before;
+  assert.ok(left < 20, `${Math.round(left)} MB for 40 passages`);
+});
+
+test('a hostile page cannot keep the cleaner busy', () => {
+  const started = performance.now();
+  for (const piece of ['<script ', '<style "', '<a \'', '<!-- ', '</script ', '<pre ']) stripHtmlToText(piece.repeat(1000000));
+  assert.ok(performance.now() - started < 10000, `${Math.round(performance.now() - started)} ms`);
+  assert.equal(stripHtmlToText('<p>Yes.</p><script data-note="a > b < c">bad()</script><p>No.</p>'), 'Yes.\n\nNo.');
 });
 
 test('formatting does not split the subject or exception from a cited statement', () => {

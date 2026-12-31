@@ -99,31 +99,34 @@ test('known-source URLs are optional, bounded, normalized and unavailable in off
   assert.deepEqual(validateRequest(req).sourceUrls, [url]);
   const legacy = { ...req }; delete legacy.sourceUrls;
   assert.equal(Object.hasOwn(validateRequest(legacy), 'sourceUrls'), false);
-  for (const sourceUrls of [[url, url], Array.from({ length: 7 }, (_, i) => `https://example.invalid/${i}`),
-    ['http://example.invalid/'], ['https://user:secret@example.invalid/'], [`${url}#part`], ['not a URL'], ['x'.repeat(2001)],
-    ['https://example.invalid/a\nb'], [`https://example.invalid/${'é'.repeat(400)}`]]) {
+  const many = count => Array.from({ length: count }, (_, i) => `https://example.invalid/${i}`);
+  for (const sourceUrls of [many(60), [`https://example.invalid/${'a'.repeat(15000)}`], [`https://example.invalid/${'é'.repeat(400)}`]]) {
+    assert.deepEqual(validateRequest({ ...req, sourceUrls }).sourceUrls, sourceUrls.map(value => new URL(value).href));
+  }
+  for (const sourceUrls of [[url, url], many(101),
+    ['http://example.invalid/'], ['https://user:secret@example.invalid/'], [`${url}#part`], ['not a URL'], [`https://example.invalid/${'x'.repeat(16001)}`],
+    ['https://example.invalid/a\nb'], [`https://example.invalid/${'é'.repeat(3000)}`]]) {
     assert.throws(() => validateRequest({ ...req, sourceUrls }));
   }
   assert.throws(() => validateRequest({ ...req, mode: 'offline' }), /require public/);
-  assert.match(briefSchema.description, /24000 UTF-8/);
   assert.match(briefSchema.properties.findings.items.properties.citations.items.properties.quote.description, /25 words/);
-  assert.match(briefSchema.properties.findings.items.properties.citations.items.properties.start.description, /80 lines/);
 });
 
-test('a rejected update preserves a near-limit valid draft byte for byte', async t => {
-  const { req, research, invoke } = await fixture(t, { question: 'Q'.repeat(4000), scope: 'S'.repeat(4000) });
+test('the tools of the worker name no size that the model has to keep, except the length of a quote', async t => {
+  const { research } = await fixture(t);
+  const text = JSON.stringify(research.tools.map(({ name, description, parameters }) => ({ name, description, parameters })));
+  assert.deepEqual(text.match(/maxLength|maxItems|UTF-8|80 lines|at most (?!25 words)[^.;]*/g) ?? [], []);
+  assert.match(text, /at most 25 words/);
+});
+
+test('a rejected update preserves a long valid draft byte for byte', async t => {
+  const { req, research, invoke } = await fixture(t, { question: 'Q'.repeat(40000), scope: 'S'.repeat(40000) });
   const fetched = await invoke('research_fetch', { url }, async () => page);
-  const value = { ...draft(req), doneWhen: 'D'.repeat(4000), questions: Array(12).fill('q'),
-    findings: [{ claim: 'C'.repeat(1600), status: 'supported', reason: 'R'.repeat(1200),
-      citations: [{ sourceId: fetched.details.id, start: 1, end: 1, quote: 'Every control has a visible label.' }] }] };
-  const initial = (await invoke('research_brief', value)).details.brief;
-  let spare = 23990 - Buffer.byteLength(JSON.stringify(initial) + '\n');
-  for (let i = 0; i < value.questions.length && spare > 0; i++) {
-    const added = Math.min(1199, spare); value.questions[i] += 'q'.repeat(added); spare -= added;
-  }
-  assert.equal(spare, 0);
+  const value = { ...draft(req), doneWhen: 'D'.repeat(40000), questions: Array(120).fill('Which rule applies here? '.repeat(100)),
+    findings: Array(150).fill({ claim: 'C'.repeat(1700), status: 'supported', reason: 'R'.repeat(1300),
+      citations: [{ sourceId: fetched.details.id, start: 1, end: 1, quote: 'Every control has a visible label.' }] }) };
   const before = (await invoke('research_brief', value)).details.brief;
-  assert.equal(Buffer.byteLength(JSON.stringify(before) + '\n'), 23990);
+  assert.ok(Buffer.byteLength(JSON.stringify(before)) > 30 * 24000);
   await assert.rejects(invoke('research_brief', { ...value, scope: 'Rejected scope' }));
   const after = await research.finish('An overconfident final answer.');
   assert.equal(after.status, 'incomplete');

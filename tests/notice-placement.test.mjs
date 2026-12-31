@@ -179,6 +179,35 @@ test('only the saving tool\'s own result shapes anchor the notice, including inc
     details: KINDS.worker.details(first) }, user('Continue')], entries)), 0, 'Only tool results anchor');
 });
 
+test('a refused call tells another destination what was wrong, in words of the tool schema only', async () => {
+  const text = { type: 'string', minLength: 1, maxLength: 4000, description: 'Private wording is fine here' };
+  const parameters = { type: 'object', additionalProperties: false, required: ['question', 'scope'], properties: { question: text, scope: text,
+    findings: { type: 'array', items: { type: 'object', properties: { status: { enum: ['supported', 'unverified'] } } } } } };
+  const handlers = new Map(), pi = { on: (key, fn) => handlers.set(key, [...handlers.get(key) ?? [], fn]), getAllTools: () => [{ name: 'scout_research', parameters }] };
+  guardScoutHistory(pi, 'worker');
+  handlers.get('session_start')[0]({});
+  const said = lines => ({ ...toolResult('c', 'scout_research', {}, true), content: [{ type: 'text',
+    text: 'Validation failed for tool "scout_research":\n' + lines.join('\n') + '\n\nReceived arguments:\n{"question":"SECRET"}' }] });
+  const ctx = { model: { provider: 'fixture', api: 'local', id: 'one', baseUrl: 'https://one.invalid' }, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }) },
+    sessionManager: { getBranch: () => [] } };
+  const shown = async lines => {
+    const { messages } = await handlers.get('context')[0]({ messages: [user('Research'), assistant(['c', 'scout_research']), said(lines)] }, ctx);
+    const preparation = { messagesToSummarize: [said(lines)], turnPrefixMessages: [] };
+    handlers.get('session_before_compact')[0]({ preparation });
+    assert.deepEqual(preparation.messagesToSummarize[0].content, messages.at(-1).content, 'A summary gets the same words');
+    return messages.at(-1).content[0].text.split('\n').slice(1);
+  };
+  const plain = ['  - scope: missing', '  - question: expected at most 4000 characters', '  - scope: expected string, got object',
+    '  - findings.112.status: expected one of "supported", "unverified"', '  - findings: expected unique items'];
+  assert.deepEqual(await shown(plain), plain);
+  const hidden = '  - an unknown field';
+  for (const name of ['SECRET: ACME buys Globex on 3 May', 'context', 'findings.patient 4711', 'wording', '患者', 'question: SECRET'])
+    assert.deepEqual(await shown([`  - ${name}: unknown field`]), [hidden], name);
+  assert.deepEqual(await shown(['  - x', '  - question: expected SECRET', '  - scope: unknown field']), [hidden, hidden, '  - scope: unknown field'], 'A name with line breaks');
+  delete pi.getAllTools;
+  assert.deepEqual(await shown(['  - scope: missing']), [hidden], 'Without the schema no name is printed');
+});
+
 test('history requires the exact Scout destination and current grant, including a change during lookup', async () => {
   const handlers = new Map(), pi = { on(key, fn) { if (!handlers.has(key)) handlers.set(key, []); handlers.get(key).push(fn); } };
   for (const scope of ['local', 'worker', 'reader']) guardScoutHistory(pi, scope);

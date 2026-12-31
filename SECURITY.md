@@ -7,8 +7,8 @@ The operator selected this mode on 2026-10-30: isolated files/processes and reso
 Docker contains the worker filesystem and resource use. There are no host mounts, real credentials, Docker socket, browser profile or inherited parent session. Scout receives the explicit question/scope and optional operator-selected catalog. Credentials are resolved by the parent Pi model registry. Bounded native model contexts and replies travel through standard input/output; the worker cannot select a host provider, credential, request URL or API options.
 
 Negotiated context deltas can append only to the host's exact acknowledged request
-snapshot. Full frames and reconstructed contexts remain bounded to 4 MiB; the
-16 MiB lifetime stdout/stderr budget remains enforced. Host provider code receives
+snapshot. Full frames and reconstructed contexts are bounded to 32 MiB and the
+lifetime stdout/stderr budget to 256 MiB; only a fault or an attack meets them. Host provider code receives
 a separate context object, so mutations cannot change the retained prefix. Public
 failure receipts include allowlisted counters and boundary labels only. Missing
 or unsettled model usage remains explicitly unknown; response contents, credentials
@@ -33,11 +33,11 @@ Private brief files use content-addressed exclusive creation. Pi tool results re
 The worker's Docker log driver is disabled. The private model exchange travels through the attached pipe without a second persistent Docker stdout log. The parent stores the returned answer, sources and brief; it does not save raw worker model contexts as diagnostic output.
 
 A host with a Brave key and Brave enabled in its search order can send one original public
-question to the fixed HTTPS Web Search endpoint. It sends the subscription key
+question, or the first words of a long one, to the fixed HTTPS Web Search endpoint. It sends the subscription key
 only in a request header and refuses redirects. The worker can request this
 fallback once and cannot supply a URL, query, headers or credentials. Public mode,
 current branch and destination, and the absence of supplied URLs are required.
-The default limit is five discovery leads and 128 KiB of response data within
+The default limit is five discovery leads and 2 MiB of response data within
 eight seconds. Provider errors do not enter diagnostics. Exa and Brave snippets
 cannot substantiate a supported or conflicting brief finding.
 

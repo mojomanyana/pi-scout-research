@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { validateStart, validateResult, parseFrame, encodeFrame, MAX_FRAME_BYTES } from '../lib/worker-protocol.mjs';
+import { validateStart, validateResult, parseFrame, encodeFrame } from '../lib/worker-protocol.mjs';
 import { ModelBridge, boundedLines } from './bridge.mjs';
 import { scoutFailure, failureCode, workerFailureFrame } from '../lib/worker-failure.mjs';
 
@@ -29,7 +29,7 @@ const wall = setTimeout(() => {
 }, 1200000);
 wall.unref();
 process.once('SIGTERM', stop); process.once('SIGINT', stop);
-const frames = boundedLines(process.stdin, MAX_FRAME_BYTES)[Symbol.asyncIterator]();
+const frames = boundedLines(process.stdin)[Symbol.asyncIterator]();
 try {
   const first = await frames.next();
   if (first.done) throw Error('Missing start frame');

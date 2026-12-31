@@ -155,3 +155,21 @@ test('receipt lifecycle outcomes remain authoritative over research error catego
     assert.equal(receipt.cleanup, 'confirmed');
   }
 });
+
+test('a refusal for size says what was too big, how big it was, how big it may be and what to do', () => {
+  const refusal = size => failureReceipt(Object.assign(Error('private text'), { code: 'REQUEST_SIZE', size }), { phase: 'setup' });
+  const receipt = refusal({ field: 'question', characters: 123456, limit: 100000, note: 'private text' });
+  assert.deepEqual(receipt.size, { field: 'question', characters: 123456, limit: 100000 });
+  assert.match(failureText(receipt), /^Scout: The research request is too long\. The question has 123456 characters; at most 100000 are possible\.\nNext: .*sourceUrls/);
+  const catalog = failureReceipt(Object.assign(scoutFailure('CATALOG_INVALID'), { size: { field: 'catalog', bytes: 30000000, limit: 25165824 } }));
+  assert.match(failureText(catalog), /The catalog has 30000000 bytes; at most 25165824 are possible\./);
+  const links = failureReceipt(Object.assign(scoutFailure('SOURCE_URLS_INVALID'), { size: { field: 'list of links', entries: 101, limit: 100 } }));
+  assert.match(failureText(links), /The list of links has 101 entries; at most 100 are possible\./);
+  // Only known names and plain numbers pass.
+  for (const size of [undefined, 'private text', { field: 'private text', characters: 2, limit: 1 }, { field: 'question', characters: 'private text', limit: 1 },
+    { field: 'question', characters: 2 }, { field: 'question', characters: -2, limit: 1 }]) {
+    const plain = refusal(size);
+    assert.equal(plain.size, undefined);
+    assert.doesNotMatch(JSON.stringify(plain) + failureText(plain), /private text/);
+  }
+});

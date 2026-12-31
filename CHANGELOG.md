@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Long research arrives whole. A question, a scope, a brief, its findings, reasons, citations and gaps, the list of URLs and the answer have no small limits any more. What is still refused for its size says how big it was and how big it may be. A question or a link that is refused costs no search.
+- A page above 131,072 characters is kept whole, up to 8 MiB of text. The model sees the parts that fit the question best and can read on anywhere. One page that is too big or missing costs only itself.
+- A refused draft names every mistake at once and stays in the model's view, so it corrects the draft instead of writing all of it again. If the model does not correct it, or its output limit cut the draft, the complete findings are kept: a citation that did not hold is left out, and a finding without any citation is marked unverified. A quote without line numbers and a wrong excerpt ID are named with their place and their real reason. One wrong citation from an earlier worker brief, or one wrong extract in direct mode, no longer costs the others.
+- The worker knows what is left of the allowance. With little left it shows smaller parts of a page, and it stops reading while the brief can still be saved. A brief is delivered also when the provider fails, the allowance is used up or the last answer is cut.
+- Many very large pages, or a page without line breaks, no longer fill the memory or stop Pi for seconds. No part of a text begins or ends in the middle of a character.
+- A long brief is read in parts that say how to go on. Very long answers and page texts lie in files beside the brief.
+- A long question no longer switches Brave off. It is searched by its first words when the worker's own search finds nothing.
+- The next research builds the worker image again. A pinned image of an earlier version is refused before the first model request.
+
 ## 1.8.0-v4.3
 
 - Keep matching searches on hold across sessions while their cleanup is uncertain. Check the original operation before retrying. Confirm worker shutdown before saving the report.

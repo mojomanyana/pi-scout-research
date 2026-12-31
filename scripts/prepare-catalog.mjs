@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFile, open, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { Catalog, digest } from '../lib/catalog.mjs';
+import { Catalog, MAX_SOURCES, MAX_SOURCE_TEXT, digest } from '../lib/catalog.mjs';
 
 const [manifestPath, outputPath, ...extra] = process.argv.slice(2);
 if (!manifestPath || !outputPath || extra.length) {
@@ -9,13 +9,14 @@ if (!manifestPath || !outputPath || extra.length) {
   process.exit(2);
 }
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-if (!Array.isArray(manifest) || manifest.length > 64) throw new Error('Expected at most 64 operator-selected local sources');
+if (!Array.isArray(manifest) || manifest.length > MAX_SOURCES) throw new Error(`Expected at most ${MAX_SOURCES} operator-selected local sources`);
 const sources = [];
 for (const input of manifest) {
   if (typeof input.path !== 'string' || !input.path) throw new Error('Each source needs an explicit local path');
   const path = resolve(dirname(resolve(manifestPath)), input.path);
   const info = await stat(path);
-  if (!info.isFile() || info.size > 131072) throw new Error('Each source must be a regular UTF-8 text file of at most 128 KiB');
+  if (!info.isFile()) throw new Error(`${path} is not a regular file`);
+  if (info.size > MAX_SOURCE_TEXT) throw new Error(`${path} has ${info.size} bytes; at most ${MAX_SOURCE_TEXT} are possible. Split it.`);
   const bytes = await readFile(path);
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   sources.push({ id: input.id, title: input.title, locator: input.locator ?? path,

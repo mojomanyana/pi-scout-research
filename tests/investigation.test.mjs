@@ -190,18 +190,26 @@ async function fromBookie(t) {
   req.reply(async()=>!flags.held);
   if(flags.duplicate)req.reply(async()=>true);
  });
+ const reads=[];
  f.pi.events.on('bookie:resolve:v1',req=>{
   const {version,sessionId,cwd,requestId}=req;
-  assert.deepEqual(req.reference,{kind:'producer',registrationId:id,part:'brief'});
+  const {offset:from=0,...reference}=req.reference;
+  assert.deepEqual(reference,{kind:'producer',registrationId:id,part:'brief'});
   assert.ok(!('authorizeBody' in req));
-  const excerpt=JSON.stringify(body);
+  reads.push(from);
+  // Bookie refuses to hand out more than this in one read, and names the whole brief with every part.
+  if(req.maxBytes>24000)return req.reply({version,sessionId,cwd,requestId,ok:false});
+  const text=Buffer.from(JSON.stringify(body));
+  let end=Math.min(from+req.maxBytes,text.length);
+  while(end<text.length&&(text[end]&0xc0)===0x80)end--;
   const source={kind:'bookie-producer',registrationId:id,part:'brief',producer:'pi-scout-research',approval:false,
-    bytes:Buffer.byteLength(excerpt),sourceHash:digest(excerpt),...flags.source};
+    bytes:text.length,sourceHash:digest(text),...flags.source};
   req.reply({version,sessionId,cwd,requestId,ok:!flags.denied,
-    result:{status:'resolved',references:[source],excerpt,untrusted:true,complete:true,offset:0,nextOffset:null,truncated:false,...flags.result},
+    result:{status:'resolved',references:[source],excerpt:text.subarray(from,end).toString(),untrusted:true,complete:!from&&end===text.length,
+      offset:from,nextOffset:end<text.length?end:null,truncated:end<text.length,...flags.result,...(from?flags.later:{})},
     assertCurrent:async()=>{if(flags.revoked)throw Error('access was withdrawn');},...flags.reply});
  });
- return {f,flags,run,body,refresh:{...refresh,refreshFrom:id}};
+ return {f,flags,run,body,reads,refresh:{...refresh,refreshFrom:id}};
 }
 test('one explicit Bookie recheck crosses restart without sending history, repeating the charge or closing a gap',async t=>{
  const {f,refresh,run}=await fromBookie(t);
@@ -214,6 +222,29 @@ test('one explicit Bookie recheck crosses restart without sending history, repea
  assert.equal((await f.send('compare',run,refresh)).details.stopped,'superseded');
  assert.equal((await f.send('compare',run,{sourceUrls:refresh.sourceUrls})).details.stopped,'duplicate');
  assert.equal(f.started.length,2);
+});
+test('a long earlier brief is read from Bookie in parts that Bookie accepts, and compared with all its findings',async t=>{
+ const {f,flags,run,body,reads,refresh}=await fromBookie(t);
+ const kept=body.findings.length;
+ body.findings.push(...Array.from({length:300},(_,i)=>({...body.findings[2],claim:'Längerer Befund '+i+' '+'é'.repeat(400)})));
+ body.gaps.push('G'.repeat(30000));
+ const bytes=Buffer.byteLength(JSON.stringify(body));
+ assert.ok(bytes>10*24000);
+ // A part that belongs to another text, or that does not lead on, spends nothing.
+ for(const later of [{references:[]},{offset:1},{nextOffset:24000},{excerpt:''},{excerpt:'x'}]){
+  Object.assign(flags,{later});
+  const r=await f.send('compare',run,refresh);
+  assert.equal(r.details.stopped,'unavailable',JSON.stringify(later));
+  assert.equal(r.details.researchBudget.searches,0);
+  delete flags.later;
+ }
+ reads.length=0;
+ const r=await f.send('compare',run,refresh);
+ assert.deepEqual(reads.slice(0,2),[0,24000]);
+ assert.equal(reads.length,Math.ceil(bytes/24000));
+ assert.deepEqual(r.details.refresh.changed,[1,4]);
+ assert.deepEqual(r.details.refresh.outside,[3,...Array.from({length:300},(_,i)=>kept+i+1)]);
+ assert.equal(r.details.researchBudget.searches,1);
 });
 test('missing or ambiguous selection, wrong link, unauthorized task, missing coverage and stale reads spend nothing',async t=>{
  const {f,flags,run,refresh}=await fromBookie(t);
@@ -314,6 +345,15 @@ test('refreshing one page leaves the other pages independently checkable within 
    assert.deepEqual(checked.details.refresh?.unchanged,[n+1]);
  }
  assert.equal(f.started.length,3);
+});
+
+test('a comparison keeps its reminder however many gaps the brief already has',()=>{
+ const gaps=Array.from({length:120},(_,i)=>'Gap '+i);
+ const once=preserveComparison({status:'complete',brief:{findings:[],gaps}},()=>true);
+ assert.equal(once.status,'incomplete');
+ assert.deepEqual(once.brief.gaps.slice(0,120),gaps);
+ assert.match(once.brief.gaps.at(-1),/Check the earlier comparison/);
+ assert.equal(preserveComparison(once,()=>true).brief.gaps.length,121);
 });
 
 test('one snapshot cannot stand in for every quoted passage or an unreviewed co-source',()=>{

@@ -14,15 +14,23 @@ repeated/concurrent request IDs, and bounds the reconstructed context as well as
 the incoming frame. No history is inferred from another request or session.
 
 An old host does not acknowledge this capability, so a new worker keeps sending
-complete contexts. A new host also accepts old workers' complete requests. The
-start request and result schema are unchanged. Automatic worker setup already
-rebuilds when packaged worker inputs change; a manually pinned old image retains
-its old transport behavior until the operator updates it.
+complete contexts. A new host also accepts old workers' complete requests.
 
-Limits remain 4 MiB per protocol frame and reconstructed model context, 16 MiB
-cumulative worker stdout plus stderr, and the existing process/cleanup deadlines.
+Automatic worker setup rebuilds when packaged worker inputs change. A manually pinned
+image does not. The start request therefore carries a version. It is 2 since the size
+limits were raised: an image and an extension with different versions refuse each
+other before the first model request, instead of meeting each other's limits in the
+middle of paid work. Build the pinned image again, or unset `PI_SCOUT_WORKER_IMAGE`.
+
+The start request may name the `allowance` that is left for the investigation
+(`calls` and `tokens`). The worker plans its reading with it. The host still counts
+and stops on its own.
+
+Limits are 32 MiB per protocol frame and reconstructed model context, 24 MiB for all
+source texts of a result, 256 MiB cumulative worker stdout plus stderr, and the
+existing process/cleanup deadlines. Real research stays far below them.
 Consumed valid traffic is still counted. The optimization avoids retransmitting
-unchanged prefixes; it does not disable or raise a resource bound. `FRAME_LIMIT`
+unchanged prefixes; it does not disable a resource bound. `FRAME_LIMIT`
 now has a distinct public diagnosis from `OUTPUT_LIMIT`. Safe receipts identify
 the observed boundary (`worker-frame`, `host-frame`, `model-context`, or
 `worker-output`) when the host can determine it, with byte totals and request

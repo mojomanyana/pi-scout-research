@@ -1,4 +1,4 @@
-import { branchAuthorization, branchReferences, destinationIdentity, referenceKey, MAX_BRIEF_BYTES, readBriefReference } from '../lib/brief-reference.mjs';
+import { branchAuthorization, branchReferences, destinationIdentity, referenceKey, BRIEF_PAGE, MAX_BRIEF_BYTES, readBriefReference } from '../lib/brief-reference.mjs';
 
 import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -17,33 +17,48 @@ export async function linkedBrief(pi, ctx, args, current) {
     } catch { return undefined; }
     finally { clearTimeout(timer); }
   };
-  return bounded(async () => {
+  const chosen = await bounded(async () => {
     const offers = [];
     pi.events.emit('principal:work-view:v1', {version:1, ctx, researchRegistration:id, reply:v=>offers.push(v)});
     const [selected] = offers;
     if (offers.length !== 1 || typeof selected !== 'function' || !await selected() || !current()) return;
     const destination = await destinationIdentity(ctx);
     if (!destination || !current()) return;
-    const key = {version:1, sessionId:ctx.sessionManager.getSessionId(), cwd:realpathSync.native(ctx.cwd), requestId:randomUUID()};
-    const row = await new Promise(reply => pi.events.emit('bookie:resolve:v1', {
-      ...key, reply, maxBytes:MAX_BRIEF_BYTES, reference:{kind:'producer',registrationId:id,part:'brief'}
-    }));
+    return {selected, destination, session:{version:1, sessionId:ctx.sessionManager.getSessionId(), cwd:realpathSync.native(ctx.cwd)}};
+  });
+  if (!chosen) return;
+  const {selected, destination, session} = chosen;
+  // Bookie hands out a long brief in parts. Every part names the hash and size of the whole.
+  let text = '', offset = 0, whole, row;
+  do {
+    const key = {...session, requestId:randomUUID()};
+    row = await bounded(() => new Promise(reply => pi.events.emit('bookie:resolve:v1', {
+      ...key, reply, maxBytes:BRIEF_PAGE, reference:{kind:'producer',registrationId:id,part:'brief',...(offset ? {offset} : {})}
+    })));
     const r = row?.result, ref = r?.references?.[0];
     if (!current() || row?.ok !== true || !Object.keys(key).every(k=>row[k]===key[k]) ||
-        r?.status !== 'resolved' || r.complete !== true || r.truncated !== false || r.untrusted !== true ||
-        r.offset !== 0 || r.nextOffset !== null || typeof r.excerpt !== 'string' ||
+        r?.status !== 'resolved' || r.untrusted !== true || r.offset !== offset || typeof r.excerpt !== 'string' || !r.excerpt ||
         !Array.isArray(r.references) || r.references.length !== 1 || ref?.kind !== 'bookie-producer' ||
         ref.producer !== 'pi-scout-research' || ref.registrationId !== id || ref.part !== 'brief' ||
-        ref.approval !== false || ref.bytes > MAX_BRIEF_BYTES || ref.bytes !== Buffer.byteLength(r.excerpt) ||
-        ref.sourceHash !== digest(r.excerpt)) return;
-    const body = JSON.parse(r.excerpt);
+        ref.approval !== false || !(ref.bytes <= MAX_BRIEF_BYTES)) return;
+    whole ??= {bytes:ref.bytes, sourceHash:ref.sourceHash};
+    const end = offset + Buffer.byteLength(r.excerpt), done = end === whole.bytes;
+    if (ref.bytes !== whole.bytes || ref.sourceHash !== whole.sourceHash || end > whole.bytes ||
+        r.nextOffset !== (done ? null : end) || r.truncated !== !done || r.complete !== (done && !offset)) return;
+    text += r.excerpt;
+    offset = r.nextOffset;
+  } while (offset !== null);
+  if (whole.sourceHash !== digest(text)) return;
+  const {assertCurrent} = row;
+  return bounded(async () => {
+    const body = JSON.parse(text);
     if (body?.version !== 1 || body.question !== args.question || body.scope !== args.scope ||
-        !Array.isArray(body.gaps) || !Array.isArray(body.findings) || body.findings.length > 20 ||
+        !Array.isArray(body.gaps) || !Array.isArray(body.findings) ||
         !body.findings.every(f=>Array.isArray(f?.citations)) ||
         !args.sourceUrls.every(url => body.findings.some(f=>f.citations.some(c=>c?.locator===url && passage(c))))) return;
     const check = (begin = false) => bounded(async () => {
       if (!current() || !await selected()) return false;
-      await row.assertCurrent();
+      await assertCurrent();
       if (JSON.stringify(await destinationIdentity(ctx)) !== JSON.stringify(destination) || !current()) return false;
       return !begin || await selected(true) && current();
     });
@@ -81,7 +96,7 @@ export function preserveComparison(result, needsReview) {
   if (!needsReview(result.brief)) return result;
   const { brief } = result;
   const gap = 'Check the earlier comparison for unreviewed pages, gaps and dissent.';
-  const gaps = brief.gaps.length >= 12 || brief.gaps.includes(gap) ? brief.gaps : [...brief.gaps, gap];
+  const gaps = brief.gaps.includes(gap) ? brief.gaps : [...brief.gaps, gap];
   return { ...result, status: 'incomplete', brief: { ...brief, gaps } };
 }
 
@@ -97,7 +112,7 @@ function passage(c) {
 // Describe the earlier finding numbers, never the contents. A changed passage does not prove a changed fact.
 export function compareSources(args, before, after) {
   if (![before, after].every(b => b?.question === args.question && b?.scope === args.scope &&
-      Array.isArray(b.findings) && b.findings.length <= 20)) return;
+      Array.isArray(b.findings))) return;
   const targets = new Set(args.sourceUrls), seen = new Map();
   const summary = { changed: [], unchanged: [], unavailable: [], outside: [], semanticApproval: false };
   for (const f of after.findings) {

@@ -1,6 +1,6 @@
 ---
 name: research
-description: Investigate a question using reachable evidence, compare conflicting sources, and produce a sourced answer with explicit uncertainty. Use for fact checking, tool behavior, comparisons, landscapes, and impact analysis.
+description: Answer a question from sources, compare conflicting ones and state what stays uncertain.
 ---
 
 # Research
@@ -19,7 +19,7 @@ Before asking again, check the supplied task and reachable exact references for 
 
 When Bookie is available, use its selected-project context or exact evidence references within the existing disclosure scope. Without it, supplied sources and session notes suffice. When optional JEV workflow advice is already enabled, the coordinator may evaluate one proposed next step for a consequential unresolved choice, such as whether a public lookup would add useful evidence. Do not score every tool, consult on every call, or activate advice yourself. Advice does not establish facts, access or approval; unavailable advice does not block ordinary authorized research.
 
-When saving a research-backed decision in an authorized Bookie task, include the current request's relevant research calls with `includeEvidence: ["research"]` and `evidenceCallIds`. Confirm the returned links or explain any missing evidence. Copy a worker citation into research_brief with its sourceId, start, end and exact quotation. Retain partial status and the original reference.
+When saving a research-backed decision in an authorized Bookie task, name the research result and its main sources in the summary, and say what evidence is missing. Copy a worker citation into research_brief with its sourceId, start, end and exact quotation. Retain partial status and the original reference.
 
 ## Choose sources and gather
 

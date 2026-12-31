@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { braveDiscovery, braveOrder, dockerEnvironment } from '../lib/brave-discovery.mjs';
+import { discoveryQuery } from '../lib/public-url.mjs';
 import { createResearch } from '../worker/research.mjs';
 import { ModelBridge } from '../worker/bridge.mjs';
 
@@ -29,6 +30,7 @@ test('discovery uses the exact authorized question at the fixed origin once and 
   const found = await search(signal);
   assert.equal(found.length, 5); assert.deepEqual(found[0], { title: 'Policy', url, snippet: 'Search snippet' });
   assert.equal(found[1].title.length, 300); assert.equal(found[1].snippet.length, 400);
+  assert.ok(found[1].title.endsWith('T…') && found[1].snippet.endsWith('S…'), 'A cut title or snippet says so');
   assert.ok(!JSON.stringify(found).includes(env.BRAVE_API_KEY));
   await assert.rejects(search(signal), { code: 'SOURCE_SEARCH_FAILED' });
   assert.equal(calls, 1); assert.equal(authorizations, 2);
@@ -42,10 +44,34 @@ test('Brave is preferred with a key; offline, known URLs, unsuitable questions a
   assert.deepEqual(dockerEnvironment({ BRAVE_API_KEY: env.BRAVE_API_KEY, Brave_Api_Key: 'redact', PATH: '/usr/bin' }), { PATH: '/usr/bin' });
   for (const [req, configuration] of [
     [{ ...request, mode: 'offline' }, env], [{ ...request, sourceUrls: [url] }, env],
-    [{ ...request, question: 'x'.repeat(601) }, env], [{ ...request, question: 'term '.repeat(76) }, env],
+    [{ ...request, question: 'x'.repeat(601) }, env],
     [request, { ...env, PI_SCOUT_SEARCH_PROVIDER: 'exa' }], [request, { ...env, PI_SCOUT_SEARCH_FALLBACK: 'off' }],
     [request, { PI_SCOUT_SEARCH_FALLBACK: 'brave' }],
   ]) assert.equal(braveDiscovery(req, { env: configuration }), undefined);
+});
+
+test('a long question is searched by its first words, after the search that the worker chose itself', async t => {
+  const question = 'Which rule applies to the release of the package when several people work on it? '.repeat(40).trim();
+  const words = question.split(' ');
+  let asked;
+  const search = braveDiscovery({ ...request, question }, { env, authorized: async () => true,
+    fetchImpl: async endpoint => { asked = endpoint.searchParams.get('q'); return json(rows); } });
+  assert.equal((await search(signal)).length, 1);
+  assert.equal(asked, words.slice(0, 75).join(' '));
+  assert.ok(asked.length <= 600);
+  assert.equal(discoveryQuery('long-word '.repeat(75)).length, 'long-word '.repeat(60).length - 1);
+  assert.equal(braveOrder({}, request.question), 'first');
+  assert.equal(braveOrder({}, question), 'fallback');
+  assert.equal(braveOrder({ PI_SCOUT_SEARCH_PROVIDER: 'exa' }, question), 'off');
+  // The worker names the words that were really searched.
+  const root = await mkdtemp(join(tmpdir(), 'scout-long-question-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bridge = { discoveryAvailable: true, discovery: async () => [{ url, title: 'Policy', snippet: 'Search snippet' }] };
+  const research = createResearch({ ...request, question }, root, bridge);
+  const { details } = await research.tools.find(tool => tool.name === 'research_search')
+    .execute('id', { query: 'worker wording' }, signal, undefined, { executeTool: async () => { throw Error('offline'); } });
+  assert.equal(details.queries[0].query, asked);
+  assert.equal(research.sources()[0].locator, `search:brave:${asked}`);
 });
 
 test('denial, cancellation, revocation, errors and oversized responses withhold private data', async () => {
@@ -58,8 +84,8 @@ test('denial, cancellation, revocation, errors and oversized responses withhold 
       fetchImpl: async () => {
         calls++;
         if (kind === 'forbidden') return new Response('private diagnostic ' + env.BRAVE_API_KEY, { status: 403 });
-        if (kind === 'too-large') return new Response('small', { headers: { 'content-length': '999999' } });
-        if (kind === 'stream-large') return new Response(new Uint8Array(128 * 1024 + 1));
+        if (kind === 'too-large') return new Response('small', { headers: { 'content-length': '99999999' } });
+        if (kind === 'stream-large') return new Response(new Uint8Array(2 * 1024 * 1024 + 1));
         if (kind === 'malformed') return new Response('private diagnostic');
         if (kind === 'empty') return json([]);
         if (kind === 'timeout') throw new DOMException('private diagnostic', 'TimeoutError');

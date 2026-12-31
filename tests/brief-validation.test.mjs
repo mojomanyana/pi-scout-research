@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Catalog, digest } from '../lib/catalog.mjs';
 import { validateBrief, briefOutcome } from '../lib/brief.mjs';
-import { briefValidation, briefCorrection } from '../lib/brief-validation.mjs';
+import { briefValidation, briefCorrection, correctionText } from '../lib/brief-validation.mjs';
 
 const sourceText = 'Use a visible label for each input.\n' + Array.from({ length: 26 }, (_, index) => `word${index}`).join(' ');
 const source = { id: 'forms', title: 'Form guidance', locator: 'fixture:forms',
@@ -26,7 +26,7 @@ test('citation corrections identify the field and a bounded repair without leaki
     [brief => { brief.findings[0].citations[0].sourceId = secret; }, 'SOURCE_UNKNOWN', 'sourceId'],
     [brief => { brief.findings[0].citations[0].start = 0; }, 'LINE_RANGE', 'lines'],
     [brief => { delete brief.findings[0].citations[0].end; }, 'LINE_RANGE', 'lines'],
-    [brief => { brief.findings[0].citations[0].start = 1; brief.findings[0].citations[0].end = 81; }, 'LINE_RANGE', 'lines'],
+    [brief => { brief.findings[0].citations[0].start = 2; brief.findings[0].citations[0].end = 1; }, 'LINE_RANGE', 'lines'],
     [brief => { brief.findings[0].citations[0].start = 3; brief.findings[0].citations[0].end = 3; }, 'LINE_START', 'lines'],
     [brief => { brief.findings[0].citations[0].quote = secret; }, 'QUOTE_NOT_EXACT', 'quote'],
     [brief => { Object.assign(brief.findings[0].citations[0], { start: 2, end: 2, quote: sourceText.split('\n')[1] }); }, 'QUOTE_WORDS', 'quote'],
@@ -44,17 +44,17 @@ test('citation corrections identify the field and a bounded repair without leaki
   assert.equal(corrected.findings[0].citations[0].quote, valid().findings[0].citations[0].quote);
 });
 
-test('brief corrections distinguish unsupported claims, collection limits and character limits', () => {
+test('brief corrections distinguish unsupported claims, wrong shapes and empty text', () => {
   const cases = [
     [brief => { brief.findings[0].citations = []; }, 'CITATION_REQUIRED', 'findings[0].citations'],
-    [brief => { brief.findings[0].citations = Array(5).fill(brief.findings[0].citations[0]); }, 'CITATIONS_4', 'findings[0].citations'],
-    [brief => { brief.findings[0].claim = 'x'.repeat(1601); }, 'TEXT_1600', 'findings[0].claim'],
-    [brief => { brief.findings[0].reason = 'x'.repeat(1201); }, 'TEXT_1200', 'findings[0].reason'],
+    [brief => { brief.findings[0].citations = 'none'; }, 'CITATIONS', 'findings[0].citations'],
+    [brief => { brief.findings[0].claim = ' '; }, 'TEXT', 'findings[0].claim'],
+    [brief => { brief.findings[0].reason = 5; }, 'TEXT', 'findings[0].reason'],
     [brief => { brief.findings[0].status = 'approved'; }, 'FINDING_STATUS', 'findings[0].status'],
-    [brief => { brief.questions = Array(13).fill('Question'); }, 'LIST_12', 'questions'],
-    [brief => { brief.gaps = ['x'.repeat(1201)]; }, 'TEXT_1200', 'gaps[0]'],
-    [brief => { brief.question = ''; }, 'TEXT_4000', 'question'],
-    [brief => { brief.findings = Array(21).fill(brief.findings[0]); }, 'FINDINGS_20', 'findings'],
+    [brief => { brief.questions = 'Question'; }, 'LIST', 'questions'],
+    [brief => { brief.gaps = ['Known gap', '']; }, 'TEXT', 'gaps[1]'],
+    [brief => { brief.question = ''; }, 'TEXT', 'question'],
+    [brief => { brief.findings = {}; }, 'FINDINGS', 'findings'],
     [brief => { brief.findings = [null]; }, 'FINDING_OBJECT', 'findings[0]'],
     [brief => { brief.findings[0].citations = [null]; }, 'CITATION_OBJECT', 'findings[0].citations[0]'],
   ];
@@ -66,13 +66,58 @@ test('brief corrections distinguish unsupported claims, collection limits and ch
   assert.throws(() => validateBrief(null, catalog), error => briefCorrection(error)?.code === 'BRIEF_OBJECT');
 });
 
-test('UTF-8 size corrections are distinct from character-limit corrections', () => {
-  const { correction } = correctionFor(brief => {
-    brief.question = '界'.repeat(4000); brief.scope = '界'.repeat(4000);
+test('a big real brief is kept whole: many findings and citations, long claims, reasons, questions and gaps', () => {
+  const brief = valid(), citation = brief.findings[0].citations[0], long = length => 'Real words. '.repeat(length / 12);
+  brief.question = long(40008); brief.scope = long(40008); brief.doneWhen = long(40008);
+  brief.questions = Array(130).fill('Which label?'); brief.gaps = Array(130).fill(long(2400));
+  brief.findings = Array.from({ length: 210 }, (_, index) => ({ claim: `Finding ${index}`, status: 'supported', reason: 'Stated there.',
+    citations: Array(index ? 1 : 45).fill(citation) }));
+  brief.findings[7].claim = long(16008); brief.findings[8].reason = long(12000);
+  const saved = validateBrief(brief, catalog, { exactFields: true });
+  for (const key of ['question', 'scope', 'doneWhen', 'questions', 'gaps']) assert.deepEqual(saved[key], brief[key]);
+  assert.deepEqual(saved.findings.map(({ claim, reason, citations }) => [claim, reason, citations.length]),
+    brief.findings.map(({ claim, reason, citations }) => [claim, reason, citations.length]));
+  assert.ok(Buffer.byteLength(JSON.stringify(saved)) > 10 * 24000);
+  brief.findings[209].citations = [{ ...citation, quote: 'Invented.' }];
+  assert.throws(() => validateBrief(brief, catalog), error => briefCorrection(error).field === 'findings[209].citations[0].quote');
+});
+
+test('every mistake of a draft is named at once, so one new draft can repair them all', () => {
+  const { correction, error } = correctionFor(brief => {
+    const [good] = brief.findings;
+    const cite = change => ({ ...good, citations: [{ ...good.citations[0], ...change }] });
+    brief.findings = [good, cite({ quote: 'Invented words.' }), cite({ sourceId: 'elsewhere' }), cite({ quote: 'Also invented.' }),
+      { ...good, citations: [] }];
+    brief.gaps = [''];
   });
+  assert.equal(correction.field, 'findings[1].citations[0].quote');
+  assert.deepEqual(correction.others.map(item => item.field),
+    ['findings[2].citations[0].sourceId', 'findings[3].citations[0].quote', 'findings[4].citations', 'gaps[0]']);
+  // The same advice is written once for all its fields.
+  assert.equal(error.message.split('The quote is not an exact excerpt').length, 2);
+  for (const { field } of [correction, ...correction.others]) assert.ok(error.message.includes(field), field);
+  assert.equal(error.message, correctionText(correction));
+  assert.doesNotMatch(error.message, /Invented|Also|elsewhere/);
+});
+
+test('a quote in a wide line range is kept with the lines of the quote itself', () => {
+  const text = Array.from({ length: 5000 }, (_, index) => `Line ${index + 1} says ${index + 1}.`).join('\n');
+  const manual = { ...source, id: 'manual', text, sha256: digest(text) };
+  const wide = new Catalog({ version: 1, sources: [manual] });
+  const cite = value => { const c = wide.citation({ sourceId: 'manual', ...value }); return [c.start, c.end, c.quote]; };
+  assert.deepEqual(cite({ start: 1, end: 5000, quote: 'Line 4321 says 4321.' }), [4321, 4321, 'Line 4321 says 4321.']);
+  assert.deepEqual(cite({ start: 100, end: 900, quote: 'says 500.\nLine 501' }), [500, 501, 'says 500.\nLine 501']);
+  // A narrow range stays as the model gave it.
+  assert.deepEqual(cite({ start: 10, end: 20, quote: 'Line 15 says 15.' }), [10, 20, 'Line 15 says 15.']);
+  assert.throws(() => cite({ start: 1, end: 4000, quote: 'Line 4321 says 4321.' }), error => briefCorrection(error).code === 'QUOTE_NOT_EXACT');
+});
+
+test('a brief above the last limit says how big it is and how big it may be', () => {
+  const { correction } = correctionFor(brief => { brief.question = '界'.repeat(200000); brief.scope = '界'.repeat(200000); });
   assert.equal(correction.code, 'BRIEF_BYTES');
   assert.equal(correction.field, 'brief');
-  assert.match(correction.message, /24000 UTF-8 bytes/);
+  assert.match(correction.message, /12\d{5} bytes/);
+  assert.match(correction.message, /1048576/);
 });
 
 test('only locally created allowlisted corrections are trusted, independently of exception text', () => {
@@ -118,4 +163,15 @@ test('exact-field validation refuses unknown brief, finding and citation fields 
     }
   }
   assert.equal(validateBrief(valid(), catalog, { exactFields: true }).findings[0].citations[0].sha256, source.sha256);
+});
+
+test('the same mistake in a row of entries is named as a range', () => {
+  const others = [1, 2, 5].map(i => briefValidation('SOURCE_UNKNOWN', `findings[0].citations[${i}].sourceId`))
+    .concat(briefValidation('SOURCE_UNKNOWN', 'findings[1].citations[0].sourceId'), briefValidation('TEXT', 'gaps[7]'), briefValidation('TEXT', 'gaps[8]'));
+  const error = briefValidation('SOURCE_UNKNOWN', 'findings[0].citations[0].sourceId', { others });
+  assert.match(error.message, /^findings\[0\]\.citations\[0-2\]\.sourceId, findings\[0\]\.citations\[5\]\.sourceId, findings\[1\]\.citations\[0\]\.sourceId: /);
+  assert.match(error.message, / gaps\[7-8\]: Use nonempty text\.$/);
+  // A whole brief with wrong source IDs stays a short message.
+  const many = Array.from({ length: 4000 }, (_, i) => briefValidation('SOURCE_UNKNOWN', `findings[${Math.floor(i / 40)}].citations[${i % 40}].sourceId`));
+  assert.ok(briefValidation('SOURCE_UNKNOWN', 'sourceId', { others: many }).message.length < 5000);
 });

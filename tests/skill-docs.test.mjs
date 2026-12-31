@@ -16,6 +16,16 @@ test('documented skill commands refer to registered Pi skills', async () => {
   for (const name of commands) assert.ok(names.has(name), `Unavailable installed skill: ${name}`);
 });
 
+// The model has to find both by itself: `research` for a question that needs sources, `scout-public` for the public web.
+test('the model can start every shipped skill by itself', async () => {
+  const root = new URL('../', import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+  for (const directory of manifest.pi.skills) {
+    const skill = await readFile(new URL(`${directory.replace(/^\.\//, '')}/SKILL.md`, root), 'utf8');
+    assert.doesNotMatch(skill, /^disable-model-invocation:/m, directory);
+  }
+});
+
 test('package ships and registers scout-public skill definition for Pi Daddy delegation', async () => {
   const root = new URL('../', import.meta.url);
   const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));

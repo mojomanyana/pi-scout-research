@@ -3,10 +3,11 @@ import { Type } from 'typebox';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WebProfile } from '../lib/web-profile.mjs';
+import { WebProfile, sourceEntry, isSourceEntry } from '../lib/web-profile.mjs';
 import { Catalog } from '../lib/catalog.mjs';
 import { consolidate } from './worker-citations.mjs';
 import { BriefStore, briefOutcome } from '../lib/brief.mjs';
+import { briefCorrection, correctionText } from '../lib/brief-validation.mjs';
 import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { audience, guardScoutHistory } from '../lib/notice-placement.mjs';
 import { activate, branchUsesScout, readsScoutSkill, researchRequested, scoutToolsFor } from '../lib/tool-activation.mjs';
@@ -16,9 +17,9 @@ import { bindTaskDispatch, finishTaskDispatch, type DispatchReceipt, type Cleanu
 import { scoutOwner } from './owner.ts';
 import { workspaceIdentity, rememberWorkspaceBrief } from '../lib/workspace-briefs.mjs';
 
-const text = (maxLength = 4000) => Type.String({ minLength: 1, maxLength });
-// research_brief declares shape only. validateBrief (exactFields) enforces every length, count, line
-// range, quote and unknown-field rule and names the field to correct, so limits are not repeated here.
+const text = (maxLength: number) => Type.String({ minLength: 1, maxLength });
+// research_brief declares shape only. validateBrief (exactFields) checks sources, quotes, line ranges
+// and unknown fields, and names every field to correct.
 const plain = () => Type.String();
 const citation = Type.Object({ sourceId: plain(), start: Type.Integer(), end: Type.Integer(), quote: plain() });
 const findingStatus = Type.Unsafe<'supported' | 'conflicting' | 'unverified'>({ type: 'string', enum: ['supported', 'conflicting', 'unverified'] });
@@ -47,7 +48,7 @@ export default function research(pi: ExtensionAPI) {
     const web = await profile();
     if (web?.list().some(source => base.has(source.id))) throw new Error('Local and web source IDs must not overlap');
     const current = ctx.sessionManager.getBranch().reduce((current, entry) =>
-      entry.type === 'custom' && entry.customType === 'scout-source-v1' && web?.matches(entry.data)
+      entry.type === 'custom' && isSourceEntry(entry.customType) && web?.matches(entry.data)
         ? current.with(entry.data) : current, base);
     observedSourceCount = current.list().length + (web?.list() ?? []).filter(source => !current.has(source.id)).length;
     return current;
@@ -61,6 +62,14 @@ export default function research(pi: ExtensionAPI) {
   } });
   const store = new BriefStore(process.env.PI_SCOUT_BRIEFS ?? join(homedir(), '.pi-scout-research', 'briefs'));
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: value });
+  // The history guard hides a refusal, together with the refused call, unless it names its destination. The model
+  // would then not learn what to correct, and it would have to write its whole draft again.
+  const refusal = (error: unknown, target: string | undefined) => {
+    const correction = briefCorrection(error);
+    if (!correction) throw error;
+    return { isError: true, content: [{ type: 'text' as const, text: correctionText(correction) }],
+      details: { failure: { code: correction.code }, scoutAudience: target } };
+  };
 
   // Contextual activation (deferred exposure): an ordinary coding turn declares no Scout tool.
   // A research request, a Scout record on the active branch, or reading one of this package's skills
@@ -126,7 +135,7 @@ export default function research(pi: ExtensionAPI) {
       // awaited profile lookup. Read that exact branch entry before admitting again.
       if (!current.has(args.sourceId) && web?.has(args.sourceId)) {
         const retained = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' &&
-          entry.customType === 'scout-source-v1' && web.matches(entry.data) &&
+          isSourceEntry(entry.customType) && web.matches(entry.data) &&
           (entry.data as { id?: string })?.id === args.sourceId);
         if (retained?.type === 'custom') current = current.with(retained.data);
       }
@@ -159,9 +168,9 @@ export default function research(pi: ExtensionAPI) {
               effective?.throwIfAborted();
               assertOwner();
               current.with(source);
-              pi.appendEntry('scout-source-v1', source);
+              pi.appendEntry(sourceEntry(source), source);
               const retained = ctx.sessionManager.getBranch().some(entry => entry.type === 'custom' &&
-                entry.customType === 'scout-source-v1' && web.matches(entry.data) &&
+                isSourceEntry(entry.customType) && web.matches(entry.data) &&
                 (entry.data as { sha256?: string })?.sha256 === source.sha256);
               record(_id, 'source-fetch', retained ? 'recorded' : 'unconfirmed', retained
                 ? 'Fetched source saved and read back on the original branch.' : 'Source fetched. Branch retention unconfirmed.');
@@ -179,14 +188,16 @@ export default function research(pi: ExtensionAPI) {
       }
       signal?.throwIfAborted();
       assertOwner();
-      const page = current.read(args.sourceId, args.start, args.end, args.offset);
+      let page: ReturnType<Catalog['read']>;
+      try { page = current.read(args.sourceId, args.start, args.end, args.offset); }
+      catch (error) { return refusal(error, target); }
       return { ...result(page), details: { ...page, scoutAudience: target } };
     },
   });
   pi.registerTool({
     name: 'research_brief', label: 'Save research brief',
     exposure: 'deferred' as const,
-    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Copy a worker citation with the original sourceId, start, end and exact quote. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets. Up to 20 findings with 4 citations each; quotes at most 25 words from at most 80 lines. Errors name the field to fix.',
+    description: 'Save the working research brief privately. Start with empty findings before gathering, then update. Copy a worker citation with the original sourceId, start, end and exact quote. Exact quotes are checked; semantic support is not automatically certified. Do not include secrets. Quotes at most 25 words. Errors name the fields to fix.',
     parameters: Type.Object({
       question: plain(), scope: plain(), questions: Type.Array(plain()), doneWhen: plain(),
       findings: Type.Array(Type.Object({ claim: plain(), status: findingStatus, reason: plain(), citations: Type.Array(citation) })),
@@ -197,8 +208,12 @@ export default function research(pi: ExtensionAPI) {
       const record = bindTaskHistory(pi.events, 'scout', ctx);
       const workspace = await workspaceIdentity(ctx.cwd).catch(() => undefined);
       const destination = await destinationIdentity(ctx);
-      const { brief, evidence } = await consolidate({ input: args, catalog: await catalog(ctx), root: store.root,
-        ctx, destination, current: () => owner.current() && !_signal?.aborted });
+      let consolidated: Awaited<ReturnType<typeof consolidate>>;
+      try {
+        consolidated = await consolidate({ input: args, catalog: await catalog(ctx), root: store.root,
+          ctx, destination, current: () => owner.current() && !_signal?.aborted });
+      } catch (error) { return refusal(error, audience(destination)); }
+      const { brief, evidence } = consolidated;
       const linked = evidence.length ? { workerEvidence: evidence } : {};
       await record(_id, 'local-brief', 'observed', 'Research brief save requested.');
       let saved: Awaited<ReturnType<typeof store.save>>;
@@ -208,7 +223,7 @@ export default function research(pi: ExtensionAPI) {
         saved = await store.save(owner.sessionId, brief);
       } catch (error) {
         await record(_id, 'local-brief', _signal?.aborted ? 'cancelled' : 'unconfirmed', 'Research brief retention unconfirmed.');
-        throw error;
+        return refusal(error, audience(destination));
       }
       const retained = { ...linked, reference: saved.reference, destination, savedAt: new Date().toISOString(), researchStatus: briefOutcome(brief) };
       record(_id, 'local-brief', retained.researchStatus === 'incomplete' ? 'partial' : 'recorded',
