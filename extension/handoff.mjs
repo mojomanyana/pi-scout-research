@@ -36,7 +36,7 @@ export function partialAnswer({ brief, issue, refusedPath }) {
       ? 'Scout returned a partial brief with citation-checked findings. Research is incomplete.'
       : 'Scout research is incomplete. A research record was saved; this is not task completion.',
     ...(issue === 'BRIEF_UPDATE_REJECTED' ? ['The final brief update was not saved. This reference retains the previous validated draft unchanged; it does not include the rejected update.',
-      ...(refusedPath ? [`The refused update lies whole, but unchecked, in ${refusedPath}`] : [])] : []),
+      ...(refusedPath ? [`If the output limit of the model cut the update, its end is missing. What there is of it lies, unchecked, in ${refusedPath}`] : [])] : []),
     `Evidence-cited findings: ${cited.length}; unverified findings: ${brief.findings.filter(finding => finding.status === 'unverified').length}. Citation validation is not independent approval.`,
     ...listed(brief.findings.map(finding => [`- ${finding.status}: `, finding.claim]), brief.gaps),
     'Read only missing citation details with scout_brief_read. Reuse findings and disclose gaps. Stop when the remaining gaps need a user decision or a real test. Do not repeat completed retrievals automatically.',

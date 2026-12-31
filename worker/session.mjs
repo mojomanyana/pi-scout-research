@@ -14,7 +14,12 @@ function cutBrief(messages) {
   const message = messages.findLast(({ role, content }) => role === 'assistant' && content?.some(isBrief));
   if (message?.stopReason !== 'length') return undefined;
   const { arguments: args, argumentsError } = message.content.findLast(isBrief);
-  return argumentsError ? parseStreamingJson(argumentsError.split('Received arguments:\n').slice(1).join('Received arguments:\n')) : args;
+  if (!argumentsError) return { args };
+  const written = argumentsError.split('Received arguments:\n').slice(1).join('Received arguments:\n');
+  // Where only the frame is open, every entry is complete: a comma or the name of the next field is all that was begun.
+  const entries = written.replace(/,\s*(?:"[^"\\]*"?\s*:?\s*)?$/, '');
+  for (const end of ['}', ']}']) try { return { args: JSON.parse(entries + end), whole: true }; } catch { /* Something else is open. */ }
+  return { args: parseStreamingJson(written) };
 }
 
 export async function runResearch(request, bridge, { cwd = '/workspace', signal } = {}) {

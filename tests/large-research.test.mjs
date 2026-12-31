@@ -10,6 +10,8 @@ const enabled = { skip: !process.env.SCOUT_PI_SDK_ROOT && 'Requires existing Pi 
 const manual = lines => Array.from({ length: lines }, (_, i) => `Section ${i + 1}. ${'Plain manual text. '.repeat(3)}`).join('\n');
 
 const text = result => result.content.map(part => part.text).join('\n');
+// The same words stand for an update that was refused and for one that the output limit cut: both must be true.
+const left = /not saved\..*If the output limit of the model cut the update, its end is missing\. What there is of it lies, unchecked, in (\S+\.refused\.json)/s;
 const big = { settings: { PI_SCOUT_MAX_TOKENS: '100000000' }, model: { contextWindow: 4000000, maxTokens: 1000000 } };
 
 test('a long question about a page of ten times the old size: the last line is found, the brief and the answer arrive whole', enabled, async t => {
@@ -196,6 +198,26 @@ test('with little of the allowance left a search still reads, saves and answers:
   }
 });
 
+test('with little of the allowance left many given pages still end in a brief: the first are shown, the others are named', enabled, async t => {
+  for (const [links, tokens] of [[100, '45000'], [100, '35000'], [30, '35000'], [12, '30000'], [6, '30000']]) {
+    const urls = Array.from({ length: links }, (_, n) => `https://docs.example/part-${n}`);
+    let shown;
+    const fx = await chain(t, { settings: { PI_SCOUT_MAX_TOKENS: tokens }, pages: Object.fromEntries(urls.map(url => [url, manual(200)])), script: ({ turn, last }) => {
+      if (turn === 1) return { name: 'research_supplied', arguments: {} };
+      if (last.saved) return 'The answer.';
+      shown = last.pages.filter(page => page.passages?.length);
+      return { name: 'research_brief', arguments: { questions: [], doneWhen: 'Read.', gaps: [], findings: shown.map(({ url, passages: [{ excerpts }] }) =>
+        ({ claim: url, status: 'supported', reason: 'Seen.', citations: [{ excerptId: excerpts.find(({ id }) => id).id }] })) } };
+    } });
+    const result = await fx.research({ question: 'What does the manual say?', scope: 'The manual', sourceUrls: urls });
+    const said = `${links} links, ${tokens} tokens: ${text(result).slice(0, 700)}`;
+    assert.equal(result.isError, undefined, said);
+    const { findings, gaps } = JSON.parse(await readFile(result.details.briefPath, 'utf8'));
+    assert.deepEqual(findings.map(({ claim }) => claim), urls.slice(0, shown.length), said);
+    if (shown.length < links) assert.ok(gaps.some(gap => gap.startsWith(`${links - shown.length} of ${links} supplied pages were not shown to the model:`)), said);
+  }
+});
+
 test('a part of a long page gets smaller before it is left out, and says where to read on', enabled, async t => {
   const url = 'https://docs.example/manual', parts = [];
   const fx = await chain(t, { pages: { [url]: manual(2500) }, settings: { PI_SCOUT_MAX_TOKENS: '80000' }, script: ({ turn, last, tools }) => {
@@ -322,11 +344,19 @@ test('a brief that the output limit cut, and that the model does not write again
   // The cut call is an update: the saved brief stays, and what was complete lies beside it.
   const { result, brief } = await run(turn => turn === 1 ? { name: 'research_brief', arguments: { ...draft, findings: [first] } } : turn === 2 ? cut : 'I give up.');
   assert.deepEqual([brief.findings.length, brief.gaps], [1, []]);
-  const [, path] = /The refused update lies whole, but unchecked, in (\S+\.refused\.json)/.exec(text(result)) ?? assert.fail(text(result));
+  const [, path] = left.exec(text(result)) ?? assert.fail(text(result));
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).findings.map(({ claim }) => claim), [first.claim]);
+  // A finding that was closed before the cut is complete. One that was not is left out, wherever the cut falls.
+  const last = JSON.stringify({ questions: [], doneWhen: 'Found.', findings: draft.findings }).slice(0, -2);
+  for (const [raw, findings] of [[last, 2], [`${last},`, 2], [`${last}]`, 2], [`${last}],"ga`, 2], [`${last}],"gaps":`, 2], [`${last}],"gaps":["Only a pa`, 2], [`${last}],"gaps":["One.","T`, 2],
+    [last.slice(0, -1), 1], [last.slice(0, -2), 1], [last.slice(0, -3), 1], [`${last},{"claim":"A {third}`, 2], [`${last},{"claim":"A third","rea`, 2]]) {
+    const { brief } = await run(turn => turn === 1 ? { stopReason: 'length', content: [{ type: 'toolCall', id: 'cut', name: 'research_brief', arguments: {},
+      argumentsError: `Unterminated string in JSON\n\nReceived arguments:\n${raw}` }] } : 'I give up.');
+    assert.deepEqual(brief.findings.map(({ claim, status }) => [claim, status]), draft.findings.slice(0, findings).map(({ claim }) => [claim, 'supported']), raw.slice(-30));
+  }
 });
 
-test('an update that was refused and not corrected lies whole in a file that the result names; the saved brief stays as it was', enabled, async t => {
+test('an update that was refused and not corrected lies in a file that the result names; the saved brief stays as it was', enabled, async t => {
   const url = 'https://docs.example/short', page = 'Records are kept for 37 days.\nThe log is kept for one year. 日志😀';
   const finding = (id, claim, quote) => ({ claim, status: 'supported', reason: 'Stated.', citations: [{ sourceId: id, quote }] });
   let id, update;
@@ -343,7 +373,7 @@ test('an update that was refused and not corrected lies whole in a file that the
   const result = await fx.research({ question: 'How long?', scope: 'The page' });
   const brief = JSON.parse(await readFile(result.details.briefPath, 'utf8'));
   assert.deepEqual([brief.findings.length, brief.gaps, fx.entries[0].data.researchIssue], [1, [], 'BRIEF_UPDATE_REJECTED']);
-  const [, path] = /not saved\..*The refused update lies whole, but unchecked, in (\S+\.refused\.json)/s.exec(text(result)) ?? assert.fail(text(result));
+  const [, path] = left.exec(text(result)) ?? assert.fail(text(result));
   const kept = JSON.parse(await readFile(path, 'utf8'));
   assert.deepEqual([kept.question, kept.scope, kept.questions, kept.gaps, kept.findings.map(({ claim }) => claim)],
     ['How long?', 'The page', update.questions, update.gaps, update.findings.map(({ claim }) => claim)]);

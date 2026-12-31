@@ -29,7 +29,7 @@ If Docker is closed or unavailable and you supply explicit `sourceUrls` (officia
 
 Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (15 seconds per page, no cookies). Of a page above 16 MiB the first 16 MiB are used, and the brief says so. Open-ended web search still requires Docker isolation.
 
-In direct mode Scout asks the model to select exact, short lines from the displayed passages. They are the parts of the pages that fit the question best; when a page is longer, the result says how much of it was read. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
+In direct mode Scout asks the model to select exact, short lines from the displayed passages. They are the parts of the pages that fit the question best; when a page is longer, the result says how much of it was read. When there is no part of a page to show, or none fits, Scout makes no model request and says why. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
 The quoted text becomes the finding. An extract that is not one exact line is kept as an unverified claim and costs no
 other extract. Free-form responses stay unverified in the private brief. Of an answer that was cut, the complete extracts count.
 An unavailable page, a different release in the supplied URL, a prompt limit or an unresolved gap
@@ -112,7 +112,7 @@ With a compatible Pi Daddy, open `/dashboard settings` for the web controls. For
 
 Use nonnegative whole numbers. Each saved value under `scout` in the active Pi profile's `ecosystem.json` takes precedence over its environment fallback. Reset deletes only that saved value, restoring its environment fallback or the default. Invalid limits block new research. Counters stay in memory until reload or the next request. An SDK call without a user message gets its own allowance. Hosts without agent lifecycle events use the latest user entry. When setting `PI_CODING_AGENT_DIR`, use an absolute directory path.
 
-Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The worker is told what is left. When little is left it shows smaller parts of a page. It stops reading while there is still room to save the brief and to answer, and it asks the model to name in the brief what was not read. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
+Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The worker is told what is left. When little is left it shows smaller parts of a page. Supplied pages that do not fit at all are not shown, and the brief says how many. It stops reading while there is still room to save the brief and to answer, and it asks the model to name in the brief what was not read. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
 
 For supplied pages, a validated partial brief can finish as soon as the save succeeds. Pi already builds its partial answer from checked evidence and open gaps. Rejected citations still require correction. Complete results keep their answer step. When upgrading Scout, old worker images remain available for sessions using them. Reclaim their disk space after those sessions finish.
 
@@ -170,8 +170,9 @@ that did not hold is left out, and a finding without any citation is marked unve
 Full source snapshots remain in the original
 tool result, or in the file that it names when they are large; the receipt does not retain them. It does not turn unvalidated answer
 text into findings. If a later brief update was rejected, Scout preserves the
-earlier valid draft unchanged and records that issue alongside its reference. The
-rejected update lies whole, but unchecked, in a file that the result names.
+earlier valid draft unchanged and records that issue alongside its reference. What
+there is of the rejected update lies, unchecked, in a file that the result names. If
+the output limit of the model cut the update, its end is missing there.
 Carry this incomplete status and reason with the reference when handing work off:
 the older draft alone does not describe the rejected update.
 If the model provider fails, the allowance is used up or the last answer is cut after

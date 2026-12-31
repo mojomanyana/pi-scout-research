@@ -172,11 +172,11 @@ export function researchQueue(pi, readLimits = researchLimits) {
 // The host sees the whole public context, including any reconstructed deltas.
 // Reserve a conservative estimate and room for a useful answer before dispatch.
 // Never remove evidence to squeeze a request into the remaining allowance.
-function planRequest(context, model, remaining) {
+function planRequest({ context, model, least = 0 }, remaining) {
   const bytes = Buffer.byteLength(JSON.stringify(context), 'utf8');
   const input = Math.ceil(bytes / 3) + 256;
   const maximum = Number.isSafeInteger(model?.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192;
-  const required = input + Math.min(maximum, 8192);
+  const required = Math.max(least, input + Math.min(maximum, 8192));
   return { input, maximum, required, remaining, available: remaining - input };
 }
 
@@ -222,7 +222,7 @@ export function providerMeter(state, limits) {
       let reserve = 0;
       if (request) {
         const { input, maximum, required, remaining: left, available } =
-          planRequest(request.context, request.model, remaining());
+          planRequest(request, remaining());
         if (required > left) {
           stopped = 'tokens';
           // A temporary reservation cannot exhaust the allowance for later, independent work.

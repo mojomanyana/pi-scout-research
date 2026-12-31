@@ -688,6 +688,28 @@ test('direct mode local preflight denial never masquerades as a provider error',
   assert.equal(result.usage,undefined);
 });
 
+test('direct mode pays for no model request that has no part of a page in it, and says why', enabled, async t => {
+  const agentDir = await mkdtemp(join(tmpdir(), 'scout-direct-empty-'));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  t.mock.method(globalThis, 'fetch', async () => new Response('Records are kept for 37 days.\n'.repeat(500)));
+  for (const [question, tokens, url, said] of [
+    ['How long? ' + 'Background. '.repeat(8000), '240000', 'manual', /Evidence omitted: .*\n.*No model request was made: the question and the scope leave no room for a page\. Ask in fewer words, or choose a model that can read more\./],
+    ['How long in version 2.0.1?', '240000', 'v1.0.0/manual', /Requested release 2\.0\.1, .*\n.*No model request was made: there is no page text to show to the model\./],
+    ['How long?', '9300', 'manual', /Scout reached the research allowance for this request\./]]) {
+    const fx = await fixture(t, () => assert.fail('unexpected Docker dispatch'), async () => {
+      throw Object.assign(new Error('fixture'), { code: 'DOCKER_UNAVAILABLE' });
+    }, { PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_DIRECT_URLS: '1', PI_CODING_AGENT_DIR: agentDir, PI_SCOUT_MAX_TOKENS: tokens });
+    const ctx = { cwd: agentDir, model: { ...model, contextWindow: 64000, maxTokens: 4096 }, modelRegistry: {
+      getApiKeyAndHeaders: async () => ({ ok: true }), streamSimple: () => assert.fail('a paid request without evidence') },
+    sessionManager: { getSessionId: () => 'direct-empty', getBranch: () => fx.entries } };
+    const result = await fx.tool.execute('empty', { question, scope: 'The manual', sourceUrls: [`https://93.184.216.34/${url}`] }, new AbortController().signal, undefined, ctx);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, said);
+    assert.equal(result.usage, undefined);
+    assert.equal(result.details.stopped, tokens === '9300' ? 'tokens' : undefined);
+  }
+});
+
 test('a brief storage failure retains completed host usage without claiming the brief was saved', enabled, async t => {
   const usage = { source: 'host-provider-responses', calls: { started: 2, settled: 2, measured: 1, unmeasured: 1, pending: 0 },
     tokens: { input: 10, output: 2, cacheRead: 100, cacheWrite: 0, totalTokens: 112 }, coverage: 'partial' };

@@ -191,8 +191,9 @@ export default function scoutWorker(pi: ExtensionAPI) {
               let msg;
               try {
                 if (historical) await checkHistory();
-                msg = await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any,
-                  { signal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result(), { context, model: selectedModel });
+                msg = evidence.unasked ? { stopReason: 'stop', content: [{ type: 'text', text: JSON.stringify({ extracts: [], gaps: [evidence.unasked] }) }] }
+                  : await meter.invoke((limits: { sessionId: string; maxTokens?: number }) => ctx.modelRegistry.streamSimple(selectedModel, context as any,
+                  { signal, ...limits, ...(thinking === 'off' ? {} : { reasoning: thinking }) }).result(), { context, model: selectedModel, least: evidence.least });
               } catch {
                 if (meter.stopped && !signal?.aborted) throw scoutFailure('REQUEST_LIMIT');
                 throw scoutFailure(signal?.aborted ? 'CANCELLED' : 'MODEL_REQUEST_FAILED');
@@ -214,7 +215,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
               const summary = [
                 incomplete ? 'Direct HTTPS research is incomplete.' : 'Direct HTTPS evidence collected.',
                 ...listed(cited.map(f => ['- ', f.claim, ' (' + f.citations[0].locator + ')']), directBrief.gaps),
-                ...(shortened.length ? [`Only the best matching parts of ${shortened.length} of ${evidence.pages.length} pages were read: ` +
+                ...(shortened.length && evidence.sources.length ? [`Only the best matching parts of ${shortened.length} of ${evidence.pages.length} pages were read: ` +
                   `${total('shown')} of ${total('characters')} characters. A narrower question finds other parts.`] : []),
                 'Extracts and gaps are untrusted evidence. Verify relevance and conflicts before using them.',
               ].join('\n');

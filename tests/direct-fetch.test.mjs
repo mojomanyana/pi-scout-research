@@ -89,6 +89,23 @@ test('of many large pages only the parts that are shown stay in memory', async (
   assert.ok(left < 20, `${Math.round(left)} MB for 40 passages`);
 });
 
+test('a long question about a large page does not stop Pi: other work runs while the parts are chosen', async t => {
+  const question = Array.from({ length: 700 }, (_, index) => `subject${index}`).join(' '), page = 'A plain sentence that fills the page. '.repeat(60000);
+  const stop = new AbortController();
+  let turns = 0, going = true;
+  t.after(() => { going = false; });
+  const other = () => { turns++; if (going) setImmediate(other); };
+  const read = signal => fetchPublicOfficialPages({ ...open, question, signal, sourceUrls: ['https://example.org/'], fetchImpl: async () => new Response(page) });
+  other();
+  const [{ passages }] = await read();
+  assert.ok(turns > 20, `${turns} turns`);
+  assert.equal(passages.length, 4);
+  // A cancel is one of the things that must get through.
+  const cancelled = read(stop.signal);
+  setTimeout(() => stop.abort(), 20);
+  assert.match((await cancelled)[0].error, /abort/i);
+});
+
 test('a hostile page cannot keep the cleaner busy', () => {
   const started = performance.now();
   for (const piece of ['<script ', '<style "', '<a \'', '<!-- ', '</script ', '<pre ']) stripHtmlToText(piece.repeat(1000000));

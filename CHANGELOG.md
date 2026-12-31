@@ -7,14 +7,14 @@
 - A long brief is read in parts, and each part says how to go on. An answer above 65,536 characters and page texts above 1 MiB lie in private files beside the brief. The result names the files.
 
 - The worker keeps a page of up to 8 MiB of text whole, instead of one passage or a few samples of a large page. The model sees the parts that fit the question best and can read on anywhere. A page that is too big or missing costs only itself.
-- Direct mode uses the first 16 MiB of a longer page instead of refusing it. It shows the model more passages and says how much of a page was read.
+- Direct mode uses the first 16 MiB of a longer page instead of refusing it. It shows the model more passages and says how much of a page was read. When no part of a page fits, it makes no model request and says why.
 - Very large pages, and pages without line breaks, no longer fill the memory or stop Pi for seconds. No passage begins or ends in the middle of a character.
 
 - A refused brief names all its mistakes at once, each with its place. The model still sees its draft and corrects it, instead of writing all of it again.
 - Paid work is kept. When the model does not correct a refused draft, or its output limit cuts the draft, the worker saves the complete findings. A citation that did not hold is left out. A finding without any citation is marked unverified.
 - One wrong extract in direct mode no longer costs the others. It is kept as an unverified claim.
 - When a brief was saved or drafted, Scout also delivers it if the provider fails, the allowance is used up or the last answer is cut. The result says what happened.
-- The worker knows what is left of the allowance. With little left it shows smaller parts of a page, and it stops reading while the brief can still be saved.
+- The worker knows what is left of the allowance. With little left it shows smaller parts of a page, or only the first of the supplied pages, and it stops reading while the brief can still be saved.
 - Research on supplied URLs may use up to twelve model calls, instead of six, within the same allowance.
 
 - A question that is too long for Brave no longer switches Brave off. Brave gets its first words, once, when the worker's own search has found nothing.

@@ -209,11 +209,13 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
           const urls = [...request.sourceUrls.entries()];
           const slotResults = new Array(urls.length);
           // Each page shows its share of one read, or of what is left with room for one more part. At least four passages,
-          // or one of each when there are many pages.
-          const space = room(3), share = page => Math.max(urls.length > 6 ? 1 : 4,
+          // or one of each when there are many pages or little is left. The address of a page and how to read on cost room too.
+          const space = room(3), list = urls.reduce((sum, [, url]) => sum + Buffer.byteLength(url) + 240, 0);
+          const tight = space < list + 1.3 * PASSAGE * Math.min(24, 4 * urls.length);
+          const share = page => Math.max(urls.length > 6 || tight ? 1 : 4,
             Math.floor(Math.min(readSize, space / perCharacter(page)) / PASSAGE / urls.length));
           // The passages of many pages fill at most a third of the model's window. The other pages are kept to be read.
-          let free = urls.length > 6 ? Math.min(window, Math.max(space, 24 * PASSAGE)) : Infinity;
+          let free = urls.length > 6 ? Math.min(window, tight ? Infinity : (space - list) / 1.3) : Infinity;
           const CONCURRENCY = Math.min(4, Math.max(1, urls.length));
           let cursor = 0, waiting = stored;
           const worker = async () => {
@@ -294,7 +296,14 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
             }) };
           });
           const note = more ? { note: 'Pages with "rest" are shown in part. To read on from a passage, call research_read with the sourceId of rest, start 1, end = its lines and offset = the offset of the passage.' } : {};
-          return result({ ...details, pages: modelPages, ...note }, details);
+          // With little left, only the first pages are shown, so that the brief can still be saved.
+          let left = space;
+          const shown = modelPages.filter((page, at) => (left -= weight(page)) >= 0 || at === 0);
+          if (shown.length < pages.length) {
+            note.notShown = `${pages.length - shown.length} of ${pages.length} supplied pages were not shown to the model: too little of the research allowance or of the model window was left.`;
+            pageGaps.push(note.notShown);
+          }
+          return result({ ...details, pages: shown, ...note }, details);
         })();
         const cached = await collection;
         signal?.throwIfAborted();
@@ -379,10 +388,10 @@ export function createResearch(request, briefRoot, bridge, { suppliedOnly = fals
   } });
   return { tools: budget ? tools.map(measured) : tools, readSize, initialize: () => save(brief), hasModelBrief: () => modelBriefSaved,
     hasDraft: () => modelBriefSaved || refused !== undefined,
-    // Pi does not run a brief that the output limit has cut. Only the end of its last field is unfinished.
-    keepCut: ({ ...args }) => {
+    // Pi does not run a brief that the output limit has cut. Unless it is `whole`, the end of its last field is unfinished.
+    keepCut: ({ args: { ...args }, whole }) => {
       const last = Object.keys(args).at(-1);
-      args[last] = Array.isArray(args[last]) ? args[last].slice(0, -1) : undefined;
+      if (!whole) args[last] = Array.isArray(args[last]) ? args[last].slice(0, -1) : undefined;
       if (refused || !args.findings?.length) return;
       refused = drafted(args); pendingBriefFailure = wasCut = true;
     },
