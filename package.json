@@ -15,6 +15,7 @@
     "README.md",
     "SECURITY.md",
     "scripts",
+    "!scripts/release-tag.mjs",
     "worker/bridge.mjs",
     "worker/index.mjs",
     "worker/research.mjs",
