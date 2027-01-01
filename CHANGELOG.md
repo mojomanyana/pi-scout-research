@@ -20,6 +20,7 @@
 - A question that is too long for Brave no longer switches Brave off. Brave gets its first words, once, when the worker's own search has found nothing. This also works for a long text without spaces, such as Chinese. When a long question has no words to search for, the result says that Brave was not available.
 - When Pi refuses a Scout call because a field is wrong, the model now sees which rule the call broke.
 
+- The worker image now contains Pi 1.9.0 and refuses to be built with another version. The package asks for Pi 1.9.0 or later and is tested with it.
 - The next research builds the worker image again. If you set `PI_SCOUT_WORKER_IMAGE`, build that image from this version and select its new ID, or clear the setting. An image of an earlier version is refused before the first model request.
 - Earlier versions still read their saved briefs. They do not show or read briefs above 24,000 bytes that this version saved.
 

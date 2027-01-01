@@ -8,7 +8,7 @@ CI uses Node 24.19.0 on Linux. Windows can also run the fake Docker setup tests,
 
 Install direct test dependencies into a separate directory with scripts disabled:
 
-    npm install --prefix /tmp/scout-test-deps --ignore-scripts --no-audit --no-fund --save-exact @earendil-works/pi-coding-agent@1.6.1 @earendil-works/pi-ai@1.6.1 typebox@1.4.7 pi-daddy@1.2.0
+    npm install --prefix /tmp/scout-test-deps --ignore-scripts --no-audit --no-fund --save-exact @earendil-works/pi-coding-agent@1.9.0 @earendil-works/pi-ai@1.9.0 typebox@1.4.7 pi-daddy@1.2.0
 
 From this repository root:
 
@@ -17,6 +17,14 @@ From this repository root:
 Both environment variables are required to exercise all native controls. Otherwise
 native integration controls explicitly skip. The separate prefix is not a runtime
 dependency of Scout. CI selects the same direct dependency versions.
+
+`worker-runtime.test.mjs` starts the real worker with the packages that its image installs. Without
+Docker it needs them in a folder of their own, named in `SCOUT_TEST_WORKER_RUNTIME`:
+
+    mkdir /tmp/scout-worker && cp worker/runtime/package*.json /tmp/scout-worker
+    npm ci --prefix /tmp/scout-worker --omit=dev --ignore-scripts --no-audit --no-fund
+
+The model is scripted and no page is fetched. The image itself and its isolation are not checked.
 
 The Daddy child-delivery control asks the installed Daddy's own planner rule
 whether `scout_research` can reach a governed child. A parent catalog entry alone

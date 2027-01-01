@@ -74,7 +74,7 @@ export async function runResearch(request, bridge, { cwd = '/workspace', signal 
     const model = modelRuntime.getModel(request.model.provider, request.model.id);
     if (!model) throw scoutFailure('WORKER_INITIALIZATION');
     const { session } = await createAgentSession({ cwd, agentDir, modelRuntime, model, thinkingLevel: request.thinkingLevel ?? 'off', resourceLoader,
-      sessionManager: SessionManager.inMemory(cwd), settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off', enableAnalytics: false, enableInstallTelemetry: false }),
+      sessionManager: SessionManager.inMemory(cwd), settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off', enableAnalytics: false }),
       // Pi's tools list controls registration as well as model exposure. Keep the
       // deferred engine tools registered so research wrappers can call them.
       tools: [...research.tools.map(tool => tool.name), ...(request.mode === 'public' ? engineNames : [])], customTools: research.tools });

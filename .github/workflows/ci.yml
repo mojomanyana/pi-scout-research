@@ -17,10 +17,16 @@ jobs:
         run: >-
           npm install --prefix "$RUNNER_TEMP/scout-test-deps"
           --ignore-scripts --no-audit --no-fund --save-exact
-          @earendil-works/pi-coding-agent@1.6.1
-          @earendil-works/pi-ai@1.6.1 typebox@1.4.7 pi-daddy@1.2.0
+          @earendil-works/pi-coding-agent@1.9.0
+          @earendil-works/pi-ai@1.9.0 typebox@1.4.7 pi-daddy@1.2.0
+      - name: Install the locked packages of the worker image without lifecycle scripts
+        run: |
+          mkdir "$RUNNER_TEMP/scout-worker"
+          cp worker/runtime/package.json worker/runtime/package-lock.json "$RUNNER_TEMP/scout-worker"
+          npm ci --prefix "$RUNNER_TEMP/scout-worker" --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Run offline controls without providers or Docker
         env:
           SCOUT_PI_SDK_ROOT: ${{ runner.temp }}/scout-test-deps/node_modules/@earendil-works/pi-coding-agent
           SCOUT_DADDY_ROOT: ${{ runner.temp }}/scout-test-deps/node_modules/pi-daddy
+          SCOUT_TEST_WORKER_RUNTIME: ${{ runner.temp }}/scout-worker
         run: node --test --test-concurrency=1 tests/*.test.mjs

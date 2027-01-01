@@ -11,6 +11,12 @@ if (process.argv.length === 3 && process.argv[2] === '--check-startup') {
   const skill = await readFile(new URL('../research/SKILL.md', import.meta.url), 'utf8');
   const engine = new URL('./dist/index.js', import.meta.resolve('pi-web-access/package.json'));
   await access(engine, 4);
+  const installed = async url => JSON.parse(await readFile(url, 'utf8'));
+  const pinned = (await installed(new URL('../package.json', import.meta.url))).dependencies['@earendil-works/pi-coding-agent'];
+  for (const name of ['pi-coding-agent', 'pi-ai']) {
+    const { version } = await installed(new URL('../package.json', import.meta.resolve(`@earendil-works/${name}`)));
+    if (version !== pinned) throw Error(`Scout startup check failed: ${name} ${version} is installed instead of ${pinned}`);
+  }
   if (typeof runResearch !== 'function' || !skill.trim() || process.getuid?.() !== 1000) {
     throw Error('Scout startup check failed');
   }
