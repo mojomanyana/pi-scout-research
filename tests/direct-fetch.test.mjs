@@ -54,6 +54,37 @@ test('an endless page is cancelled at the last limit, and what was read until th
   assert.ok(pieces * piece.length < 17 * 1024 * 1024, `${pieces} pieces`);
 });
 
+test('of a page above the limit exactly the first 16 MiB are used, without half a character at the end', async () => {
+  const limit = 16 * 1024 * 1024, line = 'Nothing to see in this line.\n', phrase = 'Zanzibar records are kept for 37 days.';
+  const filler = Buffer.from(line.repeat(Math.ceil(limit / line.length)));
+  const read = async (...chunks) => {
+    const [page] = await fetchPublicOfficialPages({ ...open, question: 'How long are Zanzibar records kept?', sourceUrls: ['https://example.org/'],
+      fetchImpl: async () => new Response(ReadableStream.from(chunks)) });
+    assert.equal(page.error, undefined);
+    return { ...page, text: page.passages.map(part => part.text).join('\n') };
+  };
+  // The phrase ends with the last byte that counts: nothing is missing and nothing is cut.
+  const exact = Buffer.concat([filler.subarray(0, limit - phrase.length), Buffer.from(phrase)]);
+  const fits = await read(exact.subarray(0, 1000), exact.subarray(1000));
+  assert.deepEqual([fits.characters, fits.cut], [limit, undefined]);
+  assert.ok(fits.text.includes(phrase));
+  const longer = await read(exact, Buffer.from('!'));
+  assert.deepEqual([longer.characters, longer.cut], [limit, true]);
+  assert.ok(longer.text.endsWith(phrase));
+  // The whole page can come in one piece. What stands behind the limit is not found.
+  for (const chunks of [[Buffer.concat([filler.subarray(0, limit), Buffer.from(phrase)])], [filler.subarray(0, limit - 1), Buffer.from('.' + phrase)]]) {
+    const behind = await read(...chunks);
+    assert.deepEqual([behind.characters, behind.cut], [limit, true]);
+    assert.doesNotMatch(behind.text, /Zanzibar/);
+  }
+  // A character of two, three or four bytes that begins before the limit and ends behind it is left out whole.
+  for (const character of ['é', '资', '😀']) for (let inside = 1; inside < Buffer.byteLength(character); inside++) {
+    const split = await read(Buffer.concat([filler.subarray(0, limit - inside - phrase.length), Buffer.from(phrase + character)]));
+    assert.deepEqual([split.characters, split.cut], [limit - inside, true]);
+    assert.ok(split.text.endsWith(phrase), character + inside);
+  }
+});
+
 test('a page of ten times the old size is read whole, and the parts that fit the question are told from the rest', async () => {
   const filler = '<p>Introduction and navigation of this manual.</p>\n';
   const html = `<html>${filler.repeat(120000)}<p>Archived records are kept for 37 days.</p>${filler.repeat(120000)}</html>`;
