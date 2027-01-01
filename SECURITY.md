@@ -33,7 +33,9 @@ Private brief files use content-addressed exclusive creation. Pi tool results re
 The worker's Docker log driver is disabled. The private model exchange travels through the attached pipe without a second persistent Docker stdout log. The parent stores the returned answer, sources and brief; it does not save raw worker model contexts as diagnostic output.
 
 A host with a Brave key and Brave enabled in its search order can send one original public
-question, or the first words of a long one, to the fixed HTTPS Web Search endpoint. It sends the subscription key
+question, or the first words of a long one, to the fixed HTTPS Web Search endpoint. A shortened question
+leaves out what has more than 100 characters without a space, such as an address or a key, except in scripts
+that are written without spaces. It sends the subscription key
 only in a request header and refuses redirects. The worker can request this
 fallback once and cannot supply a URL, query, headers or credentials. Public mode,
 current branch and destination, and the absence of supplied URLs are required.

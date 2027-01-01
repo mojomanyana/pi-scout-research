@@ -133,7 +133,10 @@ The existing `PI_SCOUT_SEARCH_FALLBACK=brave` setting keeps Exa first and Brave
 as fallback. Set `PI_SCOUT_SEARCH_PROVIDER=brave` to override that older setting.
 Brave takes at most 600 characters and 75 words ([documented query limits](https://api-dashboard.search.brave.com/api-reference/web/search/get)).
 Of a longer question it receives the first words, and only after a keyless search
-with the worker's own words has found nothing.
+with the worker's own words has found nothing. Of a long text without spaces, such
+as Chinese, it receives the beginning and the words around it. Anything else above
+100 characters without a space, such as an address or a key, is left out of a
+shortened question. When no word is left, the result says that Brave was not available.
 The search may consume your Brave quota. Scope, catalog text, worker-generated
 queries and the model conversation stay outside this request. Five HTTPS leads
 can be returned. The worker must fetch the underlying page to cite a supported

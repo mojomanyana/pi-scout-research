@@ -10,7 +10,7 @@ import { destinationIdentity } from '../lib/brief-reference.mjs';
 import { audience, guardScoutHistory } from '../lib/notice-placement.mjs';
 import { MAX_SOURCE_BYTES, checkRequestText, createRequest, validateSources } from '../lib/worker-protocol.mjs';
 import { runScout } from '../lib/docker-worker.mjs';
-import { braveDiscovery, braveOrder } from '../lib/brave-discovery.mjs';
+import { braveDiscovery, braveNotice, braveOrder } from '../lib/brave-discovery.mjs';
 import { prepareWorker } from '../lib/worker-setup.mjs';
 import { scoutFailure, failureReceipt, failureText } from '../lib/worker-failure.mjs';
 import { usageText } from '../lib/worker-usage.mjs';
@@ -106,7 +106,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
         let reservation: DispatchReceipt | undefined;
         let cleanup: CleanupState = 'not-started';
         let requestId: string | undefined;
-        let phase = 'setup', scoutAudience: string | undefined;
+        let phase = 'setup', scoutAudience: string | undefined, searchNotice = '';
         try {
           await record(_id, 'worker-brief', 'observed', 'Research worker requested.');
           signal?.throwIfAborted();
@@ -286,6 +286,8 @@ export default function scoutWorker(pi: ExtensionAPI) {
             await checkHistory();
             cleanup = 'unknown';
           }
+          const missing = braveNotice(request, process.env);
+          if (missing) searchNotice = `\n${missing}`;
           const completed = await runScout({ request, image, signal,
             dockerPath, dockerArgs,
             discoveryOrder: braveOrder(process.env, args.question),
@@ -377,7 +379,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
             briefReference: saved.reference,
             semanticApproval: false, protectedOnline: false };
           const modelUsage = usageText(completed.runtime.usage);
-          return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${await shownAnswer(answer, saved.path)}\n\nScout brief saved: ${saved.path}${pages.sourcesPath ? `\nScout page texts saved: ${pages.sourcesPath}` : ''}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${modelUsage ? `\n${modelUsage}` : ''}` }], details };
+          return { ...(incomplete && citedFindings.length === 0 ? { isError: true } : {}), content: [{ type: 'text', text: `${await shownAnswer(answer, saved.path)}\n\nScout brief saved: ${saved.path}${pages.sourcesPath ? `\nScout page texts saved: ${pages.sourcesPath}` : ''}\nScout brief reference: ${JSON.stringify(saved.reference)}\nScout worker cleanup: confirmed.${searchNotice}${modelUsage ? `\n${modelUsage}` : ''}` }], details };
         } catch (error) {
           if (error && typeof error === 'object') {
             const runtime = 'runtime' in error ? error.runtime : undefined;
@@ -405,7 +407,7 @@ export default function scoutWorker(pi: ExtensionAPI) {
           try { pi.appendEntry('scout-worker-failure-v1', failure); retained = true; }
           catch { /* A session-write error must not hide the original failure. */ }
           observe(ctx, cleanupBlocked ? 'unknown' : 'failed', [failure.summary, failure.nextStep]);
-          return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.` }], details: { failure, retained, scoutAudience } };
+          return { isError: true, content: [{ type: 'text', text: `${failureText(failure)}\nFailure record: ${retained ? 'saved in this Pi session' : 'not saved; retain this tool result'}.${searchNotice}` }], details: { failure, retained, scoutAudience } };
         } finally {
           try { await finishTaskDispatch(reservation, cleanup); }
           finally { busy = false; if (owner.current()) observe.sync(); }

@@ -221,14 +221,15 @@ test('native public discovery uses the host secret and rechecks the initiating d
   const fx = await fixture(t, async options => {
     assert.doesNotMatch(JSON.stringify(options.request), /fixture-only-discovery-key/);
     // A long question is a poor first query: the worker's own words go first.
-    assert.equal(options.discoveryOrder, mode === 'long' ? 'fallback' : 'first');
-    if (mode === 'unknown') assert.ok(!options.onDiscoveryFallback);
+    assert.equal(options.discoveryOrder, mode === 'long' || mode.startsWith('wordless') ? 'fallback' : 'first');
+    if (mode === 'unknown' || mode.startsWith('wordless')) assert.ok(!options.onDiscoveryFallback);
     else if (mode === 'changed') {
       selectedEndpoint = 'https://changed.example/';
       await assert.rejects(options.onDiscoveryFallback(options.signal), { code: 'SOURCE_SEARCH_FAILED' });
     } else {
       assert.deepEqual(await options.onDiscoveryFallback(options.signal), [{ title: 'Fixture', url, snippet: 'Discovery only' }]);
     }
+    if (mode === 'wordless-failed') throw Object.assign(Error('fixture'), { code: 'SOURCE_SEARCH_FAILED', runtime: { cleanup: { confirmed: true }, modelCallbackSettled: true } });
     return { result: { status: 'incomplete', brief: { question: options.request.question, scope: options.request.scope,
       questions: [], doneWhen: 'Read source', findings: [], gaps: ['Original not fetched'] } },
       runtime: { cleanup: { confirmed: true }, modelCallbackSettled: true } };
@@ -243,10 +244,16 @@ test('native public discovery uses the host secret and rechecks the initiating d
     if (mode === 'changed') assert.equal(result.details.outputWithheld, true);
     else assert.equal(result.details.researchStatus, 'incomplete');
     assert.equal(calls, 1);
-    assert.doesNotMatch(JSON.stringify(result), /fixture-only-discovery-key/);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-only-discovery-key|Brave search was not available/);
   }
   mode = 'long'; selectedEndpoint = 'https://model.example/';
   await fx.tool.execute(mode, { question: 'Which rule holds here? '.repeat(100), scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+  assert.equal(calls, 2);
+  for (mode of ['wordless', 'wordless-failed']) {
+    const result = await fx.tool.execute(mode, { question: 'x'.repeat(700), scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+    assert.equal(Boolean(result.details.failure), mode === 'wordless-failed');
+    assert.match(result.content[0].text, /\nThe Brave search was not available: /);
+  }
   assert.equal(calls, 2);
   mode = 'disconnected';
   await assert.rejects(fx.tool.execute(mode, { question: 'Public question?', scope: 'Fixture' },

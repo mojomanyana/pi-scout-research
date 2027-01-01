@@ -17,7 +17,7 @@
 - The worker knows what is left of the allowance. With little left it shows smaller parts of a page, or only the first of the supplied pages, and it stops reading while the brief can still be saved.
 - Research on supplied URLs may use up to twelve model calls, instead of six, within the same allowance.
 
-- A question that is too long for Brave no longer switches Brave off. Brave gets its first words, once, when the worker's own search has found nothing.
+- A question that is too long for Brave no longer switches Brave off. Brave gets its first words, once, when the worker's own search has found nothing. This also works for a long text without spaces, such as Chinese. When a long question has no words to search for, the result says that Brave was not available.
 - When Pi refuses a Scout call because a field is wrong, the model now sees which rule the call broke.
 
 - The next research builds the worker image again. If you set `PI_SCOUT_WORKER_IMAGE`, build that image from this version and select its new ID, or clear the setting. An image of an earlier version is refused before the first model request.

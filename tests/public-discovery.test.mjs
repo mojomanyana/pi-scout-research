@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { braveDiscovery, braveOrder, dockerEnvironment } from '../lib/brave-discovery.mjs';
+import { braveDiscovery, braveNotice, braveOrder, dockerEnvironment } from '../lib/brave-discovery.mjs';
 import { discoveryQuery } from '../lib/public-url.mjs';
 import { createResearch } from '../worker/research.mjs';
 import { ModelBridge } from '../worker/bridge.mjs';
@@ -72,6 +72,39 @@ test('a long question is searched by its first words, after the search that the 
     .execute('id', { query: 'worker wording' }, signal, undefined, { executeTool: async () => { throw Error('offline'); } });
   assert.equal(details.queries[0].query, asked);
   assert.equal(research.sources()[0].locator, `search:brave:${asked}`);
+});
+
+test('a long text without spaces still gives a query, and long addresses or data stay out of it', async () => {
+  const size = text => [...text].length, tail = ' compatibility documentation', address = 'https://docs.example/?token=' + 'k3y'.repeat(60);
+  let asked;
+  const ask = async question => {
+    await braveDiscovery({ ...request, question }, { env, authorized: async () => true,
+      fetchImpl: async endpoint => { asked = endpoint.searchParams.get('q'); return json(rows); } })(signal);
+    assert.ok(size(asked) <= 600 && asked.split(/\s+/u).length <= 75, asked);
+    return asked;
+  };
+  assert.equal(await ask('资料'.repeat(301) + tail), '资料'.repeat(286) + tail);
+  assert.equal(await ask('互換性の資料'.repeat(200)), '互換性の資料'.repeat(100));
+  assert.equal(await ask('ข้อมูล'.repeat(200)), 'ข้อมูล'.repeat(100));
+  // The words behind several long paragraphs find room as well.
+  assert.ok((await ask(('资料'.repeat(100) + '。\n').repeat(5) + tail)).endsWith(tail));
+  // Half of the query is for the text without spaces when many other words follow it.
+  assert.equal(await ask('资料'.repeat(301) + ' word'.repeat(200)), '资料'.repeat(150) + ' word'.repeat(60));
+  // An address, a key or data of more than 100 characters is no search word, also inside of such a text.
+  assert.equal(await ask('k3y'.repeat(300) + ' Which release is supported?'), 'Which release is supported?');
+  assert.equal(await ask(`${address} Which release is supported? ${'资料'.repeat(301)}`), 'Which release is supported? ' + '资料'.repeat(286));
+  for (const question of ['资料' + address + '资料'.repeat(301), '资料'.repeat(301) + address, (address + '资料').repeat(9)])
+    assert.match(await ask(question), /^[资料 ]+$/u);
+});
+
+test('a question that leaves no search word says that Brave is not available, and nothing else says so', () => {
+  const question = 'k3y'.repeat(300), notice = braveNotice({ ...request, question }, env);
+  assert.equal(braveDiscovery({ ...request, question }, { env }), undefined);
+  assert.match(notice, /Brave search was not available/);
+  assert.doesNotMatch(notice, /k3y|fixture-only-key/);
+  for (const [req, configuration] of [[request, env], [{ ...request, question: '资料'.repeat(301) }, env], [{ ...request, question, mode: 'offline' }, env],
+    [{ ...request, question, sourceUrls: [url] }, env], [{ ...request, question }, {}], [{ ...request, question }, { ...env, PI_SCOUT_SEARCH_PROVIDER: 'exa' }]])
+    assert.equal(braveNotice(req, configuration), undefined);
 });
 
 test('denial, cancellation, revocation, errors and oversized responses withhold private data', async () => {
