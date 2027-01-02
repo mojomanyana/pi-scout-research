@@ -172,11 +172,11 @@ export function researchQueue(pi, readLimits = researchLimits) {
 // The host sees the whole public context, including any reconstructed deltas.
 // Reserve a conservative estimate and room for a useful answer before dispatch.
 // Never remove evidence to squeeze a request into the remaining allowance.
-function planRequest(context, model, remaining) {
+function planRequest({ context, model, least = 0 }, remaining) {
   const bytes = Buffer.byteLength(JSON.stringify(context), 'utf8');
   const input = Math.ceil(bytes / 3) + 256;
   const maximum = Number.isSafeInteger(model?.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192;
-  const required = input + Math.min(maximum, 8192);
+  const required = Math.max(least, input + Math.min(maximum, 8192));
   return { input, maximum, required, remaining, available: remaining - input };
 }
 
@@ -191,6 +191,8 @@ export function providerMeter(state, limits) {
     if (state.calls >= limits.calls) return 'calls';
     if (state.preflightBlocked || !remaining()) return 'tokens';
   }
+  // The code tells the worker that no further call is possible, so that it hands over what it has.
+  const reached = () => Object.assign(Error('Scout request limit reached: ' + stopped), { code: 'REQUEST_LIMIT' });
   function observe(usage, reserve) {
     const total = usage?.cost?.total;
     if (Number.isFinite(total) && (total > 0 || (total === 0 && usage.cost.totalFromProvider === true))
@@ -210,22 +212,23 @@ export function providerMeter(state, limits) {
     limit,
     get stopped() { return stopped; },
     snapshot: tracker.snapshot,
+    remaining: () => ({ calls: Math.max(0, limits.calls - state.calls), tokens: remaining() }),
     async invoke(start, request) {
       if (limit()) {
         stopped = limit();
-        throw Error('Scout request limit reached: ' + stopped);
+        throw reached();
       }
       const options = { sessionId: cacheId };
       let reserve = 0;
       if (request) {
         const { input, maximum, required, remaining: left, available } =
-          planRequest(request.context, request.model, remaining());
+          planRequest(request, remaining());
         if (required > left) {
           stopped = 'tokens';
           // A temporary reservation cannot exhaust the allowance for later, independent work.
           if (!state.inFlight) state.preflightBlocked = true;
           preflight = { required, remaining: left };
-          throw Error('Scout request limit reached: tokens');
+          throw reached();
         }
         if (available < maximum) options.maxTokens = available;
         reserve = input + Math.min(maximum, available);

@@ -35,7 +35,7 @@ export async function start(t, script = () => undefined, env = {}) {
   const { createAssistantMessageEventStream } = await import(pathToFileURL(
     existsSync(nested) ? nested : resolve(sdk, '../pi-ai/dist/index.js')).href);
   const settingsManager = pi.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off',
-    enableAnalytics: false, enableInstallTelemetry: false, packages: [], extensions: [], skills: [], prompts: [], themes: [] });
+    enableAnalytics: false, packages: [], extensions: [], skills: [], prompts: [], themes: [] });
   const resourceLoader = new pi.DefaultResourceLoader({ cwd: root, agentDir: join(root, 'agent'), settingsManager,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'],

@@ -166,4 +166,20 @@ test('assigned specialist can read attached Scout brief across configured local 
   const refusedAuth = await askSpecialist({ authorize: async () => false });
   assert.equal(refusedAuth.ok, false);
   assert.equal(refusedAuth.status, 'denied');
+  // 9. A long brief comes in parts, however much the sub-agent asks for, and each part says how to go on
+  const { reference } = (await local.tools.get('research_brief').definition.execute('c4', {
+    question: 'Check everything', scope: 'Docs', questions: [], doneWhen: 'Done', findings: [], gaps: Array.from({ length: 300 }, (_, i) => `Gap ${i}: ${'g'.repeat(500)}`),
+  }, new AbortController().signal, undefined, ctx)).details;
+  const long = { reference, attachedBriefSha256: [reference.sha256] };
+  let text = '', offset = 0, reads = 0;
+  do {
+    const { ok, result } = await askSpecialist({ ...long, offset, maxBytes: reference.bytes });
+    assert.equal(ok, true);
+    assert.ok(Buffer.byteLength(result.excerpt) <= 48000, String(Buffer.byteLength(result.excerpt)));
+    if (result.nextOffset !== null) assert.match(result.note, new RegExp(`up to ${result.nextOffset} of ${reference.bytes} bytes\\. Read on with offset ${result.nextOffset}`));
+    text += result.excerpt; offset = result.nextOffset; reads++;
+  } while (offset !== null);
+  assert.equal(reads, Math.ceil(reference.bytes / 48000));
+  assert.equal(JSON.parse(text).gaps.length, 300);
+  assert.equal(Buffer.byteLength((await askSpecialist(long)).result.excerpt), 24000);
 });

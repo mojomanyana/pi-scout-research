@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.8.0-v4.4
+
+- Long research arrives whole. The small limits for a question, a scope, a brief, its findings, reasons, citations and gaps, and the answer are gone. A question or a scope may have 100,000 characters, a brief 1 MiB. Up to 100 URLs can be named, instead of six. A quote still has at most 25 words.
+- A question, a scope, a link or a list of links that is still too long is refused before a search is counted. The message says how long it is and how long it may be.
+- A long brief is read in parts, and each part says how to go on. An answer above 65,536 characters and page texts above 1 MiB lie in private files beside the brief. The result names the files.
+
+- The worker keeps a page of up to 8 MiB of text whole, instead of one passage or a few samples of a large page. The model sees the parts that fit the question best and can read on anywhere. A page that is too big or missing costs only itself.
+- Direct mode uses the first 16 MiB of a longer page instead of refusing it. It shows the model more passages and says how much of a page was read. When no part of a page fits, it makes no model request and says why.
+- Very large pages, and pages without line breaks, no longer fill the memory or stop Pi for seconds. No passage begins or ends in the middle of a character.
+
+- A refused brief names all its mistakes at once, each with its place. The model still sees its draft and corrects it, instead of writing all of it again.
+- Paid work is kept. When the model does not correct a refused draft, or its output limit cuts the draft, the worker saves the complete findings. A citation that did not hold is left out. A finding without any citation is marked unverified.
+- One wrong extract in direct mode no longer costs the others. It is kept as an unverified claim.
+- When a brief was saved or drafted, Scout also delivers it if the provider fails, the allowance is used up or the last answer is cut. The result says what happened.
+- The worker knows what is left of the allowance. With little left it shows smaller parts of a page, or only the first of the supplied pages, and it stops reading while the brief can still be saved.
+- Research on supplied URLs may use up to twelve model calls, instead of six, within the same allowance.
+
+- A question that is too long for Brave no longer switches Brave off. Brave gets its first words, once, when the worker's own search has found nothing. This also works for a long text without spaces, such as Chinese. When a long question has no words to search for, the result says that Brave was not available.
+- When Pi refuses a Scout call because a field is wrong, the model now sees which rule the call broke.
+
+- The worker image now contains Pi 1.9.0 and refuses to be built with another version. The package asks for Pi 1.9.0 or later and is tested with it.
+- The next research builds the worker image again. If you set `PI_SCOUT_WORKER_IMAGE`, build that image from this version and select its new ID, or clear the setting. An image of an earlier version is refused before the first model request.
+- Earlier versions still read their saved briefs. They do not show or read briefs above 24,000 bytes that this version saved.
+
 ## 1.8.0-v4.3
 
 - Keep matching searches on hold across sessions while their cleanup is uncertain. Check the original operation before retrying. Confirm worker shutdown before saving the report.

@@ -1,6 +1,6 @@
 {
   "name": "pi-scout-research",
-  "version": "1.8.0-v4.3",
+  "version": "1.8.0-v4.4",
   "description": "Portable evidence-led research with private, branch-aware briefs for Pi",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "README.md",
     "SECURITY.md",
     "scripts",
+    "!scripts/release-tag.mjs",
     "worker/bridge.mjs",
     "worker/index.mjs",
     "worker/research.mjs",
@@ -37,7 +38,7 @@
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.6.1",
+    "@earendil-works/pi-coding-agent": ">=1.9.0",
     "typebox": "*"
   },
   "peerDependenciesMeta": {

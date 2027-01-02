@@ -27,10 +27,11 @@ If Docker is closed or unavailable and you supply explicit `sourceUrls` (officia
 }
 ```
 
-Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (2 MiB / 15s limit, no cookies). Open-ended web search still requires Docker isolation.
+Or per-session via `PI_SCOUT_DIRECT_URLS=1`. Direct mode only fetches explicitly supplied `https://` URLs after DNS resolution checks block localhost, RFC1918 private IPs, link-local/cloud metadata (`169.254.169.254`), and private IPv6 ranges (15 seconds per page, no cookies). Of a page above 16 MiB the first 16 MiB are used, and the brief says so. Open-ended web search still requires Docker isolation.
 
-In direct mode Scout asks the model to select exact, short lines from the displayed passages. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
-The quoted text becomes the finding. Free-form responses stay unverified in the private brief.
+In direct mode Scout asks the model to select exact, short lines from the displayed passages. They are the parts of the pages that fit the question best; when a page is longer, the result says how much of it was read. When there is no part of a page to show, or none fits, Scout makes no model request and says why. For HTML, these lines come from normalized text. Inline formatting stays within a statement and preformatted code keeps its line breaks. Check the original page for layout or visibility.
+The quoted text becomes the finding. An extract that is not one exact line is kept as an unverified claim and costs no
+other extract. Free-form responses stay unverified in the private brief. Of an answer that was cut, the complete extracts count.
 An unavailable page, a different release in the supplied URL, a prompt limit or an unresolved gap
 keeps the record incomplete. With usable extracts Scout returns a partial result. With no verified
 extract it returns an error and a reference to the incomplete record when one could be saved.
@@ -38,7 +39,7 @@ A complete record still requires review for relevance, currency and conflicting 
 
 Choose your normal Pi model. Ask, for example: “Use Scout to compare the current Node.js support policies for these two public libraries. Give me the relevant sources and uncertainty.” No special skill sequence is required. Scout captures the parent's selected model and thinking level at dispatch. Each model turn uses Pi's native provider/authentication support in the parent and consumes its normal usage allowance. Credentials stay outside the container.
 
-The tool accepts `question`, `scope` and optional `sourceUrls`. Send public material only. If you already know the relevant official documentation pages, provide up to six unique HTTPS URLs (each at most 2,000 characters after URL encoding, without credentials, spaces, control characters or fragments). With supplied URLs, the current worker limits research to those pages and the supplied catalog. It reads each applicable URL once and selects exact passages. For decoded text over 2 MiB the worker samples up to 16 regions, including both ends, and reports limited coverage. A supplied-URL search allows up to six model calls within the shared request allowance. Citation line numbers are local to the retained passage. The saved brief records unread pages and explicit release mismatches. For open-ended discovery, omit the URL list. A supplied URL does not verify publisher identity. Offline mode does not accept public source URLs or fetch them.
+The tool accepts `question`, `scope` and optional `sourceUrls`. Send public material only. If you already know the relevant official documentation pages, provide their HTTPS URLs (up to 100 different ones, without credentials, spaces, control characters or fragments). With supplied URLs, the current worker limits research to those pages and the supplied catalog. It reads each applicable URL once, keeps the whole page and shows the model the passages that fit the question best. The model can read on at any place of a page and cite it. A supplied-URL search allows up to twelve model calls within the shared request allowance. Citation line numbers refer to the retained passage, or to the whole page when the quote was read there. The saved brief records unread pages and explicit release mismatches. For open-ended discovery, omit the URL list. A supplied URL does not verify publisher identity. Offline mode does not accept public source URLs or fetch them.
 
 Scout saves a private brief under `~/.pi-scout-research/briefs/` and returns its saved path, exact reference and cleanup confirmation. A returned result may be complete or incomplete: a saved partial brief with a citation-checked supported or conflicting finding returns normally, lists its gaps, and retains its incomplete status. An incomplete brief without such findings still signals a tool error. `PI_SCOUT_BRIEFS` can select another operator-owned root. Current-branch references are restored into Pi context after reload or compaction; brief bodies are retrieved only when needed. Notes from abandoned branches are not selected. Briefs are evidence, not approval or training labels.
 
@@ -91,7 +92,7 @@ Scout runs one search at a time. Up to 16 more can wait in order. Cancellation, 
 
 Scout rechecks the earlier brief's size and digest, branch permission and current model destination before returning a reference. A changed, missing or unauthorized brief leaves the comparison open. Scout withholds its contents and avoids a silent paid retry. A fresh investigation can gather new evidence. A repeated reference retains its earlier coverage and carries no new approval.
 
-For English comparisons on supplied pages, Scout can reserve one of four excerpts for a short exception that names a repeated search term. The other three highest-ranked excerpts stay in place. The exception is a lead to check. It does not establish a contradiction or source independence.
+For English comparisons on supplied pages, Scout can reserve one excerpt of a page for a short exception that names a repeated search term. The other, higher-ranked excerpts stay in place. The exception is a lead to check. It does not establish a contradiction or source independence.
 
 To recheck evidence in the same investigation, Scout can set `refresh` with the original question, scope and only the affected URLs. It must find one accessible baseline. The normal search, call and token limits still apply. A refresh reports which earlier findings depend on changed, unchanged or unavailable passages and which it did not inspect. A partial recheck or an unresolved earlier comparison stays incomplete in saved briefs, repeats and handoffs. The reminder contains no earlier source text. Scout compares the snapshot, line range and exact quote at each URL. Changing or dropping a cited line keeps the saved comparison open. A finding with an unchecked source stays outside the verified set even when its other citations match. A matching passage alone says nothing about whether the original conclusion is correct.
 
@@ -111,13 +112,13 @@ With a compatible Pi Daddy, open `/dashboard settings` for the web controls. For
 
 Use nonnegative whole numbers. Each saved value under `scout` in the active Pi profile's `ecosystem.json` takes precedence over its environment fallback. Reset deletes only that saved value, restoring its environment fallback or the default. Invalid limits block new research. Counters stay in memory until reload or the next request. An SDK call without a user message gets its own allowance. Hosts without agent lifecycle events use the latest user entry. When setting `PI_CODING_AGENT_DIR`, use an absolute directory path.
 
-Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
+Before a provider call, Scout estimates input from the serialized public context and reserves output room up to 8,192 tokens or the model maximum, whichever is lower. If there is too little room, it stops research for this request. It keeps evidence intact. The worker is told what is left. When little is left it shows smaller parts of a page. Supplied pages that do not fit at all are not shown, and the brief says how many. It stops reading while there is still room to save the brief and to answer, and it asks the model to name in the brief what was not read. The allowance is approximate. A provider can report more usage than estimated. Scout lists actual overages and keeps a separate reserve for missing usage. Prices and cache reuse depend on the provider. Each worker uses a fresh random cache identifier across its own calls. These settings apply only to Scout.
 
 For supplied pages, a validated partial brief can finish as soon as the save succeeds. Pi already builds its partial answer from checked evidence and open gaps. Rejected citations still require correction. Complete results keep their answer step. When upgrading Scout, old worker images remain available for sessions using them. Reclaim their disk space after those sessions finish.
 
 When a limit stops research, report what is known and what still needs checking. Pi Daddy 2.1 or later can show Scout's measured calls, reported tokens, partial results and limits in request health. Prices depend on provider data.
 
-`research_brief` can reuse a checked quote or a verbatim part of it with the same source ID and line range from the last 24 eligible worker briefs on this branch. Scout checks the destination, saved digest and source metadata. Partial evidence stays partial. Keep the original brief references with your handoff.
+`research_brief` can reuse a checked quote or a verbatim part of it with the same source ID and line range from any eligible worker brief on this branch. Scout checks the destination, saved digest and source metadata. Partial evidence stays partial. Keep the original brief references with your handoff.
 
 ## Modes and limits
 
@@ -130,7 +131,12 @@ key or eligible question, discovery uses keyless Exa. Exa can also supply leads
 if Brave is unavailable. Use `PI_SCOUT_SEARCH_PROVIDER=exa` for Exa only.
 The existing `PI_SCOUT_SEARCH_FALLBACK=brave` setting keeps Exa first and Brave
 as fallback. Set `PI_SCOUT_SEARCH_PROVIDER=brave` to override that older setting.
-Brave receives the original public question within its [documented query limits](https://api-dashboard.search.brave.com/api-reference/web/search/get) of 600 characters and 75 words.
+Brave takes at most 600 characters and 75 words ([documented query limits](https://api-dashboard.search.brave.com/api-reference/web/search/get)).
+Of a longer question it receives the first words, and only after a keyless search
+with the worker's own words has found nothing. Of a long text without spaces, such
+as Chinese, it receives the beginning and the words around it. Anything else above
+100 characters without a space, such as an address or a key, is left out of a
+shortened question. When no word is left, the result says that Brave was not available.
 The search may consume your Brave quota. Scope, catalog text, worker-generated
 queries and the model conversation stay outside this request. Five HTTPS leads
 can be returned. The worker must fetch the underlying page to cite a supported
@@ -138,7 +144,7 @@ finding. Each research request can make at most one Brave call. Offline work nev
 uses public discovery. Brave-first requires an updated host package and worker
 image. An earlier compatible worker/host pair retains its previous search order.
 
-Both use an immutable image ID, UID 1000, read-only root, no host mounts or Docker socket, dropped capabilities, no new privileges, 1 GiB RAM without additional container swap, 2 CPUs and 128 PIDs. Two 128 MiB temporary filesystems hold ephemeral work. One worker may run per parent Pi session. A 20-minute process watchdog and bounded transport prevent indefinitely running or unbounded-output workers; no time/token instructions are added to the model prompt. Snapshots total at most 1 MiB, with at most 131,072 characters per source. Large, authenticated or dynamic pages may be unavailable.
+Both use an immutable image ID, UID 1000, read-only root, no host mounts or Docker socket, dropped capabilities, no new privileges, 1 GiB RAM without additional container swap, 2 CPUs and 128 PIDs. Two 128 MiB temporary filesystems hold ephemeral work. One worker may run per parent Pi session. A 20-minute process watchdog and bounded transport prevent indefinitely running or unbounded-output workers; no time instructions are added to the model prompt. A model whose single answer can have fewer than 20,000 tokens is told that number, so that it writes a brief that fits. The worker keeps pages of up to 8 MiB of text, together up to 24 MiB. A page above that costs only itself. The pinned web engine has its own bound of 5 MB per response. Authenticated or dynamic pages may be unavailable.
 
 The parent checks the effective Docker configuration, validates source identities and brief citations, waits for settlement and verifies removal before returning success. Cancellation attempts owned-container cleanup. Unconfirmed cleanup or an unsettled model request blocks another launch in that parent session. A forcibly killed parent can leave a stopped container after the worker's independent watchdog expires. Cleanup is not crash-proof.
 
@@ -155,18 +161,27 @@ check. Source search and direct fetching are separate capabilities: a failed
 search need not prevent fetching an already-known official page within the
 agreed scope.
 
-Brief validation gives the worker bounded correction guidance for field limits,
-source IDs, line ranges, exact quotations and size constraints. It must preserve
-the supplied question and scope. If the model ends normally without saving a
+Brief validation names every mistake of a draft at once: source IDs, line ranges,
+exact quotations, empty text. A draft has no limit on the number or length of its
+findings, reasons, citations and gaps; a quote has at most 25 words. The model
+corrects the draft that it still sees. It must preserve
+the supplied question and scope. If the model ends without saving a
 valid brief, Scout retains an explicitly incomplete receipt with gaps and the exact
-unassessed source locators that fit. Full source snapshots remain in the original
-tool result; the receipt does not retain them. It does not turn unvalidated answer
+unassessed locators of the pages it read. The last draft that was refused, or that the
+output limit of the model cut, is kept in it: every complete finding stays, a citation
+that did not hold is left out, and a finding without any citation is marked unverified.
+Full source snapshots remain in the original
+tool result, or in the file that it names when they are large; the receipt does not retain them. It does not turn unvalidated answer
 text into findings. If a later brief update was rejected, Scout preserves the
-earlier valid draft unchanged and records that issue alongside its reference.
+earlier valid draft unchanged and records that issue alongside its reference. What
+there is of the rejected update lies, unchecked, in a file that the result names. If
+the output limit of the model cut the update, its end is missing there.
 Carry this incomplete status and reason with the reference when handing work off:
 the older draft alone does not describe the rejected update.
-Provider errors, cancellation and unconfirmed cleanup remain execution failures,
-not recovered research. Retention never relaxes session, branch or destination
+If the model provider fails, the allowance is used up or the last answer is cut after
+a brief was saved or refused, Scout delivers it as described above and says what happened.
+Without any brief, provider errors remain execution failures, as do cancellation and unconfirmed
+cleanup in every case; they are not recovered research. Retention never relaxes session, branch or destination
 checks.
 
 Scout returns a failed tool result with a short explanation, a next step, and the
@@ -228,8 +243,10 @@ New local and Docker research briefs are retained as exact, content-addressed
 references. Restoring the active branch inserts the reference rather than the
 whole brief. `scout_brief_read` retrieves only a requested bounded UTF-8 excerpt;
 the reference is not semantic approval and does not establish source freshness.
-New briefs are limited to 24,000 serialized UTF-8 bytes. Excerpts default to
-8,000 bytes and may be paged without splitting a Unicode character.
+A brief may have up to 1 MiB. One read returns up to 24,000 bytes, or up to 48,000
+on request. It never splits a Unicode character and says how to read on.
+An answer above 65,536 characters is shown up to that point; the whole lies in a
+file beside the brief, and the text names it. So do page texts above 1 MiB.
 
 The standalone reader accepts references recorded on the active branch at
 their original effective Pi model destination. It rejects missing, changed or
@@ -255,9 +272,11 @@ bounded saved questions, a finding and gap preview, cited-source counts and save
 provenance. Reported complete coverage remains separate from semantic approval.
 The latest failure stays separate from saved findings and current readiness.
 
-New saves maintain a private workspace reference index (at most 40 references and
-64 KiB), bound to the canonical workspace and its filesystem identity. It contains
-metadata and exact references, never another copy of brief bodies. This supports
+New saves maintain a private workspace reference index of the 40 newest briefs,
+bound to the canonical workspace and its filesystem identity. It contains
+metadata and exact references, never another copy of brief bodies. Briefs above
+24,000 bytes have a second index of the same kind, so that Scout 1.8.0-v4.3 and
+older can still read the first one. Those versions do not show or read the longer briefs. This supports
 the human terminal view after `/new`. A failed index write cannot fail research;
 the branch reference remains usable and inventory is explicitly incomplete.
 Missing indexes mean history is unknown, not that research is empty. Legacy branch

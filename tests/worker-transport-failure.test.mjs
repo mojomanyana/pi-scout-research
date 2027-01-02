@@ -110,3 +110,20 @@ test('a mismatched context acknowledgement is rejected instead of enabling a sta
     message: { role: 'assistant', content: [], stopReason: 'stop' } }), { code: 'WORKER_PROTOCOL' });
   await rejected;
 });
+
+test('the worker keeps the details of its tools: no provider reads them, and they would be counted twice', async () => {
+  const sent = [], bridge = new ModelBridge(frame => sent.push(frame));
+  const message = { role: 'toolResult', toolCallId: 'call-1', toolName: 'research_read', isError: false, content: [{ type: 'text', text: 'A page.' }] };
+  const context = { systemPrompt: 'Public research', tools: [], messages: [{ ...message, details: { passage: 'A page.' } }] };
+  const first = bridge.request(context);
+  assert.deepEqual(sent[0].context.messages, [message]);
+  bridge.accept({ type: 'model_response', id: sent[0].id, contextAck: sent[0].id, message: { role: 'assistant', content: [], stopReason: 'toolUse' } });
+  await first;
+  context.messages.push({ ...message, toolCallId: 'call-2', details: { passage: 'Another page.' } });
+  const second = bridge.request(context);
+  assert.deepEqual(sent[1], { type: 'model_request_delta', id: sent[1].id, baseId: sent[0].id, messages: [{ ...message, toolCallId: 'call-2' }] });
+  assert.deepEqual(context.messages[0].details, { passage: 'A page.' });
+  bridge.accept({ type: 'model_error', id: sent[1].id, contextAck: sent[1].id, code: 'REQUEST_LIMIT' });
+  await assert.rejects(second, { code: 'REQUEST_LIMIT' });
+  assert.equal(bridge.failureCode, 'REQUEST_LIMIT');
+});

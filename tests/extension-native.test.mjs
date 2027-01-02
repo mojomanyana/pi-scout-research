@@ -139,7 +139,7 @@ test('direct HTTPS reports source, provider and answer failures before publishin
     [message('private-provider-diagnostic','error'),'MODEL_REQUEST_FAILED'],
     [()=>({result:async()=>({stopReason:'stop',content:[
       {type:'thinking',thinking:'private-provider-diagnostic'},{type:'toolCall',text:'private-provider-diagnostic'}]})}),'ANSWER_MISSING'],
-    [()=>({result:async()=>fail()}),'MODEL_REQUEST_FAILED'],[message('partial','length'),'MODEL_INCOMPLETE']]) {
+    [()=>({result:async()=>fail()}),'MODEL_REQUEST_FAILED'],[message('partial','toolUse'),'MODEL_INCOMPLETE']]) {
     response = reply;
     const result = await run();
     assert.equal(result.isError,true);
@@ -154,6 +154,13 @@ test('direct HTTPS reports source, provider and answer failures before publishin
   assert.equal(success.details.researchStatus, 'complete');
   assert.deepEqual(fx.entries.at(-1).data.counts, { cited: 1, unverified: 0, gaps: 0, conflicts: 0 });
   assert.doesNotMatch(JSON.stringify(fx.entries.at(-1)), /Fixture evidence/);
+  // An answer that was cut by the model's own limit is paid for: it is kept, and the brief says what happened.
+  response = message('{"extracts":[{"sourceId":"p1-1","quote":"Fixture evi', 'length');
+  const cut = await run();
+  assert.equal(cut.isError, true);
+  assert.equal(cut.details.researchStatus, 'incomplete');
+  assert.match(cut.content[0].text, /Gap: The model reached its output limit before its selection was complete\./);
+  assert.equal(JSON.parse(await readFile(cut.details.briefPath, 'utf8')).findings[0].claim, '{"extracts":[{"sourceId":"p1-1","quote":"Fixture evi');
   fetchOk = false;
   const before = calls;
   assert.equal((await run()).details.failure.code,'SOURCE_FETCH_FAILED');
@@ -173,6 +180,34 @@ test('Scout extension loads through the selected native Pi SDK and exposes quest
   assert.equal(schema.properties.refreshFrom.pattern, '^sha256:[a-f0-9]{64}$');
   assert.equal(schema.additionalProperties, false);
   assert.equal(extension.handlers.get('context').length, 1);
+  // Nothing that the model has to count: a long question, any number of pages.
+  const declaration = JSON.stringify([extension.tools.get('scout_research').definition.description, schema]);
+  assert.doesNotMatch(declaration, /maxLength|maxItems|up to|at most/i);
+});
+
+test('a question or a list of links above the last limit costs no search, says how big it was and how big it may be, and the model can read that', enabled, async t => {
+  const fx = await fixture(t, async () => assert.fail('No worker'), async () => assert.fail('No setup'), { PI_SCOUT_WORKER_MODE: 'public' });
+  const ctx = { cwd: fx.root, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true }) },
+    sessionManager: { getSessionId: () => 'long-question', getBranch: () => fx.entries } };
+  const links = (...sourceUrls) => ({ question: 'Fixture', scope: 'Fixture', sourceUrls }), docs = 'https://docs.example/';
+  for (const [args, said, code = 'REQUEST_SIZE'] of [[{ question: 'q'.repeat(100001), scope: 'Fixture' }, /The question has 100001 characters; at most 100000 are possible\./],
+    [{ question: 'Fixture', scope: 's'.repeat(250000) }, /The scope has 250000 characters; at most 100000 are possible\./],
+    [links(...Array.from({ length: 101 }, (_, i) => docs + i)), /The list of links has 101 entries; at most 100 are possible\./, 'SOURCE_URLS_INVALID'],
+    [links(docs, docs + 'a'.repeat(16000)), /The link has 16021 characters; at most 16000 are possible\./, 'SOURCE_URLS_INVALID'],
+    [links(docs + '\u65e5'.repeat(3000)), /The link has 27021 characters; at most 16000 are possible\./, 'SOURCE_URLS_INVALID'],
+    [links(docs + '#part'), /Next: Use at most 100 distinct public HTTPS URLs, .* or fragments\./, 'SOURCE_URLS_INVALID']]) {
+    const result = await fx.tool.execute('long', args, new AbortController().signal, undefined, ctx);
+    assert.equal(result.isError, true);
+    assert.equal(result.details.failure.code, code);
+    assert.match(result.content[0].text, said);
+    assert.match(result.content[0].text, /not started/);
+    assert.equal(result.details.researchBudget, undefined, 'no search is counted');
+    const message = { role: 'toolResult', toolCallId: 'long', toolName: 'scout_research', timestamp: 1, ...result };
+    const call = { role: 'assistant', content: [{ type: 'toolCall', id: 'long', name: 'scout_research', arguments: args }] };
+    const [handler] = fx.extension.handlers.get('context');
+    const { messages } = await handler({ messages: [call, message] }, ctx) ?? { messages: [call, message] };
+    assert.match(messages[1].content[0].text, said);
+  }
 });
 
 test('native public discovery uses the host secret and rechecks the initiating destination before a request', enabled, async t => {
@@ -185,14 +220,16 @@ test('native public discovery uses the host secret and rechecks the initiating d
   });
   const fx = await fixture(t, async options => {
     assert.doesNotMatch(JSON.stringify(options.request), /fixture-only-discovery-key/);
-    assert.equal(options.discoveryOrder, 'first');
-    if (mode === 'unknown') assert.ok(!options.onDiscoveryFallback);
+    // A long question is a poor first query: the worker's own words go first.
+    assert.equal(options.discoveryOrder, mode === 'long' || mode.startsWith('wordless') ? 'fallback' : 'first');
+    if (mode === 'unknown' || mode.startsWith('wordless')) assert.ok(!options.onDiscoveryFallback);
     else if (mode === 'changed') {
       selectedEndpoint = 'https://changed.example/';
       await assert.rejects(options.onDiscoveryFallback(options.signal), { code: 'SOURCE_SEARCH_FAILED' });
     } else {
       assert.deepEqual(await options.onDiscoveryFallback(options.signal), [{ title: 'Fixture', url, snippet: 'Discovery only' }]);
     }
+    if (mode === 'wordless-failed') throw Object.assign(Error('fixture'), { code: 'SOURCE_SEARCH_FAILED', runtime: { cleanup: { confirmed: true }, modelCallbackSettled: true } });
     return { result: { status: 'incomplete', brief: { question: options.request.question, scope: options.request.scope,
       questions: [], doneWhen: 'Read source', findings: [], gaps: ['Original not fetched'] } },
       runtime: { cleanup: { confirmed: true }, modelCallbackSettled: true } };
@@ -207,12 +244,21 @@ test('native public discovery uses the host secret and rechecks the initiating d
     if (mode === 'changed') assert.equal(result.details.outputWithheld, true);
     else assert.equal(result.details.researchStatus, 'incomplete');
     assert.equal(calls, 1);
-    assert.doesNotMatch(JSON.stringify(result), /fixture-only-discovery-key/);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-only-discovery-key|Brave search was not available/);
   }
+  mode = 'long'; selectedEndpoint = 'https://model.example/';
+  await fx.tool.execute(mode, { question: 'Which rule holds here? '.repeat(100), scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+  assert.equal(calls, 2);
+  for (mode of ['wordless', 'wordless-failed']) {
+    const result = await fx.tool.execute(mode, { question: 'x'.repeat(700), scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
+    assert.equal(Boolean(result.details.failure), mode === 'wordless-failed');
+    assert.match(result.content[0].text, /\nThe Brave search was not available: /);
+  }
+  assert.equal(calls, 2);
   mode = 'disconnected';
   await assert.rejects(fx.tool.execute(mode, { question: 'Public question?', scope: 'Fixture' },
     new AbortController().signal, undefined, ctx), /Scout model session is unavailable/);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
 });
 
 test('selected Pi chat catalog metadata is accepted without credential-bearing fields', enabled, async () => {
@@ -649,6 +695,28 @@ test('direct mode local preflight denial never masquerades as a provider error',
   assert.equal(result.usage,undefined);
 });
 
+test('direct mode pays for no model request that has no part of a page in it, and says why', enabled, async t => {
+  const agentDir = await mkdtemp(join(tmpdir(), 'scout-direct-empty-'));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  t.mock.method(globalThis, 'fetch', async () => new Response('Records are kept for 37 days.\n'.repeat(500)));
+  for (const [question, tokens, url, said] of [
+    ['How long? ' + 'Background. '.repeat(8000), '240000', 'manual', /Evidence omitted: .*\n.*No model request was made: the question and the scope leave no room for a page\. Ask in fewer words, or choose a model that can read more\./],
+    ['How long in version 2.0.1?', '240000', 'v1.0.0/manual', /Requested release 2\.0\.1, .*\n.*No model request was made: there is no page text to show to the model\./],
+    ['How long?', '9300', 'manual', /Scout reached the research allowance for this request\./]]) {
+    const fx = await fixture(t, () => assert.fail('unexpected Docker dispatch'), async () => {
+      throw Object.assign(new Error('fixture'), { code: 'DOCKER_UNAVAILABLE' });
+    }, { PI_SCOUT_WORKER_MODE: 'public', PI_SCOUT_DIRECT_URLS: '1', PI_CODING_AGENT_DIR: agentDir, PI_SCOUT_MAX_TOKENS: tokens });
+    const ctx = { cwd: agentDir, model: { ...model, contextWindow: 64000, maxTokens: 4096 }, modelRegistry: {
+      getApiKeyAndHeaders: async () => ({ ok: true }), streamSimple: () => assert.fail('a paid request without evidence') },
+    sessionManager: { getSessionId: () => 'direct-empty', getBranch: () => fx.entries } };
+    const result = await fx.tool.execute('empty', { question, scope: 'The manual', sourceUrls: [`https://93.184.216.34/${url}`] }, new AbortController().signal, undefined, ctx);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, said);
+    assert.equal(result.usage, undefined);
+    assert.equal(result.details.stopped, tokens === '9300' ? 'tokens' : undefined);
+  }
+});
+
 test('a brief storage failure retains completed host usage without claiming the brief was saved', enabled, async t => {
   const usage = { source: 'host-provider-responses', calls: { started: 2, settled: 2, measured: 1, unmeasured: 1, pending: 0 },
     tokens: { input: 10, output: 2, cacheRead: 100, cacheWrite: 0, totalTokens: 112 }, coverage: 'partial' };
@@ -676,12 +744,13 @@ test('missing, malformed, oversized or invalid worker catalogs fail before setup
   const path = join(root, 'private-catalog-path.json');
   const fx = await fixture(t, async () => { launches++; }, async () => { setups++; }, { PI_SCOUT_CATALOG: path });
   const ctx = { model, sessionManager: { getSessionId: () => 'catalog-owner', getBranch: () => fx.entries } };
-  for (const contents of [undefined, '{ secret-malformed', 'secret-oversized'.repeat(80000), JSON.stringify({ version: 99, sources: [] }), JSON.stringify({ version: 1, sources: [{ content: 'secret-invalid' }] })]) {
+  for (const contents of [undefined, '{ secret-malformed', 'secret-oversized'.repeat(1700000), JSON.stringify({ version: 99, sources: [] }), JSON.stringify({ version: 1, sources: [{ content: 'secret-invalid' }] })]) {
     if (contents !== undefined) await writeFile(path, contents);
     const result = await fx.tool.execute('failed', { question: 'Public', scope: 'Fixture' }, new AbortController().signal, undefined, ctx);
     assert.equal(result.isError, true);
     assert.equal(result.details.failure.code, 'CATALOG_INVALID');
-    assert.match(result.content[0].text, /1 MiB/);
+    assert.match(result.content[0].text, /24 MiB/);
+    assert.equal(/The catalog has 27200000 bytes; at most 25165824 are possible\./.test(result.content[0].text), contents?.startsWith('secret-oversized') === true);
     assert.equal(JSON.stringify(result).includes('private-catalog-path'), false);
     assert.equal(JSON.stringify(result).includes('secret-'), false);
   }
@@ -784,6 +853,40 @@ test('first approved page fetch is admitted once; cached access stays free and s
   await assert.rejects(cancelled);
   assert.equal(fx.entries.some(entry => entry.data.id === 'cancelled'), false);
   assert.deepEqual(finished, ['settled', 'settled', 'settled']);
+});
+
+test('an approved page of ten times the old size is kept whole and read in parts; version 4 does not trip over it', enabled, async t => {
+  const fx = await fixture(t, async () => { throw Error('No worker belongs in a profile read'); });
+  const previous = process.env.PI_SCOUT_WEB_PROFILE;
+  const profile = join(fx.root, 'profile.json');
+  // Hundreds of approved pages, one with a long signed address.
+  const sources = Array.from({ length: 600 }, (_, i) => ({ id: 'page-' + i, title: 'Page ' + i, url: 'https://example.invalid/' + i }));
+  sources[1].url += '?signature=' + 'a'.repeat(6000);
+  await writeFile(profile, JSON.stringify({ version: 1, adapter: 'pi-web-access@0.38.0', sources, notes: 'n'.repeat(400000) }));
+  process.env.PI_SCOUT_WEB_PROFILE = profile;
+  t.after(() => { if (previous === undefined) delete process.env.PI_SCOUT_WEB_PROFILE; else process.env.PI_SCOUT_WEB_PROFILE = previous; });
+  const { loadExtensions } = await sdkImport('dist/core/extensions/loader.js');
+  const loaded = await loadExtensions([join(fx.root, 'extension', 'index.ts')], fx.root, fx.bus, fx.runtime);
+  assert.deepEqual(loaded.errors, []);
+  const read = loaded.extensions[0].tools.get('research_read').definition;
+  const long = Array.from({ length: 20000 }, (_, i) => `Line ${i + 1}: ${'word '.repeat(13)}`).join('\n');
+  assert.ok(long.length > 10 * 131072);
+  let fetched = 0;
+  const ctx = { cwd: fx.root, sessionManager: { getSessionId: () => 'long-page', getBranch: () => fx.entries },
+    executeTool: async (_tool, { url }) => {
+      fetched++;
+      return { result: { structuredContent: { urls: [{ url, content: url === sources[0].url ? long : 'A short page.', status: 200 }] } } };
+    } };
+  const run = args => read.execute('read', args, undefined, undefined, ctx);
+  const first = (await run({ sourceId: 'page-0', start: 1, end: 20000 })).details;
+  assert.equal(first.passage, long.slice(0, first.nextOffset));
+  assert.equal(first.passage.length + first.charactersLeft, long.length);
+  assert.match((await run({ sourceId: 'page-0', start: 20000, end: 20000 })).details.passage, /^Line 20000: /);
+  assert.equal(fetched, 1);
+  assert.equal((await run({ sourceId: 'page-1', start: 1, end: 1 })).details.passage, 'A short page.');
+  assert.equal(fetched, 2);
+  // Version 4 reads only entries of the first kind, and refuses all of them for one page above its size.
+  assert.deepEqual(fx.entries.map(entry => [entry.customType, entry.data.id]), [['scout-source-v2', 'page-0'], ['scout-source-v1', 'page-1']]);
 });
 
 test('a resolved worker with unfinished cleanup or callbacks cannot save a brief or allow a second launch', enabled, async t => {

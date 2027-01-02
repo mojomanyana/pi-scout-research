@@ -80,6 +80,29 @@ test('index is bounded, deduplicated and does not make an all-history count clai
   assert.ok(Buffer.byteLength(JSON.stringify(inventory)) <= 8192);
 });
 
+test('long briefs are listed and shown, and the list that version 4 reads holds no entry it would refuse', async t => {
+  const fx = await fixture(t);
+  const remember = (saved, savedAt) => rememberWorkspaceBrief(fx.store.root, fx.workspace,
+    { kind: 'worker', reference: saved.reference, destination, savedAt, researchStatus: 'incomplete' });
+  await fx.save('Short and old', { savedAt: '2026-11-16T10:00:00.000Z' });
+  const directory = join(fx.store.root, '.workspaces'), [index] = await readdir(directory);
+  const [finding] = brief('').findings;
+  const saved = await fx.store.save('original-session', { ...brief('Long research'), gaps: Array(40).fill('Not checked.'),
+    findings: Array.from({ length: 130 }, (_, number) => ({ ...finding, claim: `Finding ${number}. ${'Real words. '.repeat(170)}` })) });
+  assert.ok(saved.reference.bytes > 10 * 24000);
+  assert.equal(await remember(saved, '2026-11-16T11:00:00.000Z'), true);
+  await fx.save('Short and new', { savedAt: '2026-11-16T12:00:00.000Z' });
+  // Version 4 gives up the whole list for one reference above 24,000 bytes, 41 entries or 64 KiB.
+  const old = JSON.parse(await readFile(join(directory, index), 'utf8'));
+  assert.deepEqual(old.records.map(record => record.savedAt.slice(11, 13)), ['10', '12']);
+  assert.ok(old.records.every(record => record.reference.bytes <= 24000));
+  const inventory = await fx.inventory();
+  assert.deepEqual(inventory.entries.map(entry => entry.title), ['Short and new', 'Long research', 'Short and old']);
+  assert.match(inventory.entries[1].summary, /130 sourced findings.*40 gaps/);
+  await rm(join(directory, index));
+  assert.deepEqual((await fx.inventory()).entries.map(entry => entry.title), ['Long research']);
+});
+
 test('foreign, replaced and deleted workspaces do not acquire indexed references', async t => {
   const fx = await fixture(t), item = await fx.save();
   const foreign = join(fx.root, 'foreign'); await mkdir(foreign);

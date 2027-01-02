@@ -1,81 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { PassThrough, Writable } from 'node:stream';
-import { createDockerRunner } from '../lib/docker-worker.mjs';
-import { MAX_FRAME_BYTES } from '../lib/worker-protocol.mjs';
+import { OUTPUT_LIMIT } from '../lib/docker-worker.mjs';
+import { MAX_FRAME_BYTES, createRequest } from '../lib/worker-protocol.mjs';
+import { digest } from '../lib/catalog.mjs';
 import { scoutFailure, workerFailureFrame, failureReceipt } from '../lib/worker-failure.mjs';
 import { ModelBridge } from '../worker/bridge.mjs';
-
-const IMAGE = 'sha256:' + 'a'.repeat(64), ID = 'b'.repeat(64);
-const model = { provider: 'fixture', id: 'model', name: 'Fixture', reasoning: false, input: ['text'],
-  contextWindow: 4096, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-const request = { type: 'start', version: 1, mode: 'offline', requestId: 'fixture-request', question: 'What evidence is available?', scope: 'Supplied sources only', sources: [], model };
-const complete = () => ({ type: 'result', version: 1, requestId: request.requestId, status: 'incomplete', answer: 'No source was supplied.',
-  sources: [], brief: { question: request.question, scope: request.scope, questions: [], doneWhen: 'Identify evidence gaps', findings: [], gaps: ['No source supplied'] } });
-
-function fakeDocker(options = {}) {
-  const state = { calls: [], frames: [], exists: false, started: false, closed: false, killed: false, modelResponses: [] };
-  const image = { Id: IMAGE, Os: 'linux', Config: { User: '1000:1000', WorkingDir: '/workspace',
-    Entrypoint: ['node', '/opt/scout/worker/index.mjs'], Cmd: [], Env: ['PATH=/usr/local/bin:/usr/bin'], Volumes: null } };
-  let owner, name, mode;
-  const inspect = () => ({ Id: ID, Image: IMAGE, Config: { ...image.Config, OpenStdin: true,
-    Labels: { 'pi-scout.worker-owner': owner } }, Mounts: [],
-    HostConfig: { NetworkMode: mode, LogConfig: { Type: 'none' }, Init: true, ReadonlyRootfs: true, Privileged: false, Binds: null, VolumesFrom: null,
-      CapDrop: ['ALL'], CapAdd: null, Devices: [], DeviceRequests: [], SecurityOpt: ['no-new-privileges'],
-      Memory: 1073741824, MemorySwap: 1073741824, NanoCpus: 2000000000, PidsLimit: 128,
-      Tmpfs: { '/workspace': 'rw,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=700', '/tmp': 'rw,nosuid,nodev,size=128m,mode=1777' } },
-    State: { Running: state.started && !state.closed, ExitCode: state.closed ? (options.workerExit ?? 0) : 0, OOMKilled: false },
-  });
-  const spawn = (path, args, launch) => {
-    state.calls.push({ path, args, launch });
-    const child = new EventEmitter();
-    child.stdout = new PassThrough(); child.stderr = new PassThrough();
-    let closed = false;
-    function close(code = 0) {
-      if (closed) return;
-      closed = true;
-      if (args[0] === 'start') state.closed = true;
-      child.stdout.end(); child.stderr.end(); child.emit('close', code, null);
-    }
-    function emit(frame) { if (!closed) child.stdout.write(JSON.stringify(frame) + '\n'); }
-    function finish(frame = complete()) { emit(frame); queueMicrotask(() => close(options.workerExit ?? 0)); }
-    child.stdin = new Writable({ write(chunk, _encoding, callback) {
-      try {
-        const frame = JSON.parse(chunk.toString()); state.frames.push(frame);
-        if (frame.type === 'start') {
-          if (options.onStart) options.onStart({ emit, finish, child, close, state });
-          else emit({ type: 'model_request', id: 'm1', context: { systemPrompt: 'Synthetic', messages: [], tools: [] } });
-        } else if (frame.type === 'model_response') {
-          state.modelResponses.push(frame);
-          if (options.onModelResponse) options.onModelResponse({ frame, emit, finish, child, close, state });
-          else setImmediate(() => finish());
-        }
-        else if (frame.type === 'discovery_result') { options.onDiscoveryResult?.({ frame, emit, finish }); }
-        else if (frame.type === 'model_error') { setImmediate(() => { emit(options.modelErrorFrame ?? { type: 'error', message: frame.message }); queueMicrotask(() => close(1)); }); }
-        callback();
-      } catch (error) { callback(error); }
-    } });
-    child.kill = () => { state.killed = true; queueMicrotask(() => close(137)); return true; };
-    queueMicrotask(() => {
-      child.emit('spawn');
-      if (args[0] === 'image') { child.stdout.write(JSON.stringify([options.image ?? image])); close(); }
-      else if (args[0] === 'create') {
-        state.exists = true; owner = args[args.indexOf('--label') + 1].split('=')[1];
-        name = args[args.indexOf('--name') + 1]; mode = args[args.indexOf('--network') + 1];
-        child.stdout.write(ID + '\n'); close(options.createFail ? 1 : 0);
-      } else if (args[0] === 'inspect') {
-        if (!state.exists) close(1);
-        else { const value = inspect(); options.mutateInspect?.(value); child.stdout.write(JSON.stringify([value])); close(); }
-      } else if (args[0] === 'start') { state.started = true; }
-      else if (args[0] === 'rm') { assert.equal(args.at(-1), ID); if (!options.removeFail) state.exists = false; close(options.removeFail ? 1 : 0); }
-      else if (args[0] === 'ps') { if (state.exists) child.stdout.write(ID + '\n'); close(); }
-      else throw Error('Unexpected Docker command: ' + args[0]);
-    });
-    return child;
-  };
-  return { state, run: createDockerRunner({ spawn }) };
-}
+import { IMAGE, model, request, complete, fakeDocker } from './docker-fixture.mjs';
 
 function runOptions(overrides = {}) {
   return { request, image: IMAGE, onModelRequest: async () => ({ role: 'assistant', content: [{ type: 'text', text: 'Synthetic result' }] }),
@@ -398,7 +328,7 @@ test('long append-only research reaches a retained brief without resending growi
   assert.equal(observed, calls);
   assert.ok(fullContextBytes > 16 * 1024 * 1024);
   assert.ok(answer.runtime.transport.stdoutBytes < 3 * 1024 * 1024);
-  assert.equal(answer.runtime.transport.outputLimitBytes, 16 * 1024 * 1024);
+  assert.equal(answer.runtime.transport.outputLimitBytes, OUTPUT_LIMIT);
   assert.equal(answer.runtime.transport.frameLimitBytes, MAX_FRAME_BYTES);
   assert.equal(answer.runtime.transport.modelRequests, calls);
   assert.equal(answer.runtime.transport.deltaRequests, calls - 1);
@@ -432,9 +362,9 @@ test('invalid continuation base, repeated IDs and injected fields do not trigger
 test('small deltas cannot grow reconstructed model context beyond the existing frame limit', async () => {
   let calls = 0;
   const fake = fakeDocker({
-    onStart: ({ emit }) => emit({ type: 'model_request', id: 'm1', context: { messages: [{ role: 'user', content: 'a'.repeat(3 * 1024 * 1024) }] } }),
+    onStart: ({ emit }) => emit({ type: 'model_request', id: 'm1', context: { messages: [{ role: 'user', content: 'a'.repeat(20 * 1024 * 1024) }] } }),
     onModelResponse: ({ emit }) => setImmediate(() => emit({ type: 'model_request_delta', id: 'm2', baseId: 'm1',
-      messages: [{ role: 'user', content: 'b'.repeat(2 * 1024 * 1024) }] })),
+      messages: [{ role: 'user', content: 'b'.repeat(13 * 1024 * 1024) }] })),
   });
   await assert.rejects(fake.run(runOptions({ onModelRequest: async () => { calls++; return { role: 'assistant', content: [] }; } })), error => {
     assert.equal(error.code, 'FRAME_LIMIT');
@@ -448,13 +378,15 @@ test('small deltas cannot grow reconstructed model context beyond the existing f
 });
 
 test('cumulative diagnostic output remains bounded and differs from the per-frame failure', async () => {
-  const fake = fakeDocker({ onStart: ({ child }) => child.stderr.write('private-fixture-token'.repeat(900000)) });
+  const mebibyte = Buffer.from('private-fixture-token'.repeat(49933).slice(0, 1024 * 1024));
+  const fake = fakeDocker({ onStart: ({ child }) => { for (let index = 0; index <= 256; index++) child.stderr.write(mebibyte); } });
   await assert.rejects(fake.run(runOptions()), error => {
     const receipt = failureReceipt(error);
     assert.equal(error.code, 'OUTPUT_LIMIT');
     assert.equal(receipt.code, 'OUTPUT_LIMIT');
     assert.equal(receipt.transport.limit.kind, 'worker-output');
-    assert.ok(receipt.transport.stderrBytes > 16 * 1024 * 1024);
+    assert.equal(OUTPUT_LIMIT, 256 * 1024 * 1024);
+    assert.ok(receipt.transport.stderrBytes > OUTPUT_LIMIT);
     assert.doesNotMatch(JSON.stringify(receipt), /private-fixture-token/);
     assert.equal(receipt.usage.calls.started, 0);
     assert.equal(error.runtime.cleanup.confirmed, true);
@@ -513,6 +445,41 @@ test('sanitized native callback failures carry reported counters into the final 
     assert.equal(failureReceipt(error).code, 'MODEL_REQUEST_FAILED');
     assert.deepEqual(failureReceipt(error).usage.tokens, reported);
     assert.doesNotMatch(JSON.stringify(error.runtime), /secret-fixture-token/);
+    return true;
+  });
+});
+
+test('large sources and a long answer arrive whole through the pipes, in small pieces', async () => {
+  const text = Array.from({ length: 24000 }, (_, line) => `Rule ${line}: keep the label visible — always.`).join('\n');
+  const sources = Array.from({ length: 9 }, (_, index) => ({ id: `page-${index}`, title: `Page ${index}`, locator: `https://example.org/${index}`,
+    retrievedAt: '2026-12-29T10:00:00Z', text, sha256: digest(text) }));
+  const large = createRequest({ question: request.question, scope: 'Scope. '.repeat(6000), mode: 'offline', sources, model });
+  const result = { ...complete(), requestId: large.requestId, answer: 'Long answer. '.repeat(51000), sources,
+    brief: { ...complete().brief, scope: large.scope } };
+  const bytes = Buffer.from(JSON.stringify(result) + '\n');
+  assert.ok(bytes.length > 10 * 1024 * 1024 && result.answer.length > 10 * 65536);
+  const fake = fakeDocker({ onModelResponse: ({ child, close }) => { setImmediate(() => {
+    for (let at = 0; at < bytes.length; at += 65536) child.stdout.write(bytes.subarray(at, at + 65536));
+    setImmediate(() => close(0));
+  }); } });
+  const answer = await fake.run(runOptions({ request: large, limits: { commandMs: 3000, wallMs: 20000, drainMs: 500 } }));
+  assert.deepEqual(fake.state.frames[0], large);
+  assert.equal(answer.result.answer, result.answer);
+  assert.deepEqual(answer.result.sources, sources);
+  assert.equal(answer.runtime.transport.maxFrameBytes, bytes.length - 1);
+});
+
+test('a reached allowance is named to the worker, which can still deliver what it has', async () => {
+  const fake = fakeDocker({ onModelError: ({ finish }) => setImmediate(() => finish()) });
+  const answer = await fake.run(runOptions({ onModelRequest: async () => { throw scoutFailure('REQUEST_LIMIT'); } }));
+  assert.equal(fake.state.frames.at(-1).type, 'model_error');
+  assert.equal(fake.state.frames.at(-1).code, 'REQUEST_LIMIT');
+  assert.equal(answer.result.status, 'incomplete');
+  assert.equal(answer.runtime.failure, undefined);
+  const without = fakeDocker({ modelErrorFrame: workerFailureFrame(request.requestId, scoutFailure('REQUEST_LIMIT')) });
+  await assert.rejects(without.run(runOptions({ onModelRequest: async () => { throw scoutFailure('REQUEST_LIMIT'); } })), error => {
+    assert.equal(failureReceipt(error).code, 'REQUEST_LIMIT');
+    assert.equal(failureReceipt(error).origin, 'host-observed');
     return true;
   });
 });

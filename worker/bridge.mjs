@@ -1,5 +1,6 @@
 // A transport adapter only: credentials and real provider calls stay in the host Pi.
 import { scoutFailure, failureCode, diagnostic } from '../lib/worker-failure.mjs';
+import { LineReader } from '../lib/worker-protocol.mjs';
 export class ModelBridge {
   #pending = new Map();
   #next = 0;
@@ -33,7 +34,8 @@ export class ModelBridge {
     // Acknowledgements negotiate this optimization with the host. Old hosts and
     // images keep the original full-context protocol. Retain a snapshot because
     // Pi may append to or rewrite the original context between model turns.
-    const snapshot = structuredClone(context);
+    // The details of a tool result stay here: providers ignore them, but the host would count them again.
+    const snapshot = structuredClone({ ...context, messages: context.messages?.map(({ details, ...message }) => message) });
     const previous = this.#acknowledged;
     const appendOnly = previous && Array.isArray(snapshot.messages) &&
       snapshot.messages.length >= previous.context.messages.length &&
@@ -72,7 +74,7 @@ export class ModelBridge {
       this.discoveryAvailable = true;
       this.discoveryFirst = frame.discoveryFirst === true;
     }
-    if (frame.type === 'model_error') { this.failureCode = 'MODEL_REQUEST_FAILED'; pending.reject(scoutFailure(this.failureCode)); return; }
+    if (frame.type === 'model_error') { this.failureCode = frame.code === 'REQUEST_LIMIT' ? frame.code : 'MODEL_REQUEST_FAILED'; pending.reject(scoutFailure(this.failureCode)); return; }
     const message = frame.message;
     if (!message || message.role !== 'assistant' || !Array.isArray(message.content) || !['stop', 'toolUse', 'length', 'error', 'aborted'].includes(message.stopReason)) {
       this.failureCode = 'MODEL_RESPONSE_INVALID';
@@ -91,21 +93,14 @@ export class ModelBridge {
   }
 }
 
-export async function* boundedLines(input, maxBytes) {
-  let pending = Buffer.alloc(0);
+export async function* boundedLines(input) {
+  const lines = new LineReader();
   for await (const chunk of input) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    let start = 0;
-    for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
-      if (pending.length + end - start > maxBytes) throw scoutFailure('FRAME_LIMIT');
-      const line = Buffer.concat([pending, bytes.subarray(start, end)]);
-      pending = Buffer.alloc(0); start = end + 1;
+    for (const line of lines.read(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) {
       if (line.length) yield new TextDecoder('utf-8', { fatal: true }).decode(line);
     }
-    if (pending.length + bytes.length - start > maxBytes) throw scoutFailure('FRAME_LIMIT');
-    pending = Buffer.concat([pending, bytes.subarray(start)]);
   }
-  if (pending.length) throw Error('Worker input ended with an incomplete frame');
+  if (lines.waiting) throw Error('Worker input ended with an incomplete frame');
 }
 
 export function bridgeStream(createStream, bridge, model, context, options) {

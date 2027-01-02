@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { briefReference, referenceNotice, readBriefReference, branchAuthorization, destinationIdentity } from '../lib/brief-reference.mjs';
+import { digest } from '../lib/catalog.mjs';
+import { listed, shownAnswer } from '../extension/handoff.mjs';
 
 const sdk = process.env.SCOUT_PI_SDK_ROOT;
 const enabled = { skip: !sdk && 'Requires an explicitly selected existing Pi SDK' };
@@ -32,6 +34,26 @@ test('partial reference notices preserve incomplete status and legacy uncertaint
     assert.equal(notice.includes('secret injected instruction'), false);
     assert.equal(notice.includes('reported complete'), false);
   }
+});
+
+test('a very long answer lies whole beside the brief, even when an earlier attempt ended in the middle of the file', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'scout-answer-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const answer = 'x' + '答案😀'.repeat(30000), path = join(root, `${digest(answer)}.answer.md`);
+  for (const before of [undefined, answer.slice(0, 100), answer]) {
+    if (before !== undefined) await writeFile(path, before);
+    const shown = await shownAnswer(answer, join(root, 'brief.json'));
+    assert.ok(shown.includes(path) && shown.includes(`of ${answer.length} characters`) && shown.length < 67000);
+    assert.equal(await readFile(path, 'utf8'), answer);
+    assert.deepEqual(await readdir(root), [`${digest(answer)}.answer.md`], 'nothing else is left behind');
+  }
+  // Without a place to write the text says so, and names no file.
+  assert.match(await shownAnswer(answer, join(root, 'missing', 'brief.json')), /could not be written to a file/);
+});
+
+test('a very long finding or gap says how much is missing and how to read it', () => {
+  const [finding, gap] = listed([['- supported: ', 'f'.repeat(5000)]], ['g'.repeat(4100)]);
+  for (const [line, missing] of [[finding, 1000], [gap, 100]]) assert.match(line, new RegExp(`… \\(${missing} more characters: read them with scout_brief_read\\)$`));
 });
 
 const daddy = process.env.SCOUT_DADDY_ROOT;
